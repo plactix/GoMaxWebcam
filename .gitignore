@@ -27,3 +27,9 @@ logs/
 
 # Config (user-specific)
 config.json
+
+# Release artifacts
+*.zip
+
+
+# Design docs (internal)
