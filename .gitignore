@@ -30,6 +30,6 @@ config.json
 
 # Release artifacts
 *.zip
+dist_final/
 
-
-# Design docs (internal)
+test_live.py
