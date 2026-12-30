@@ -201,11 +201,17 @@ class TestUSBTransportDiscover:
     """Discovery phase tests."""
 
     @pytest.mark.anyio
-    async def test_discover_creates_sdk_handle(self, transport):
-        mock_wired = MagicMock()
-        with patch.dict("sys.modules", {"open_gopro": MagicMock(WiredGoPro=mock_wired)}):
-            result = await transport.discover(timeout=5.0)
-            assert result is True
+    async def test_discover_finds_a_connected_camera(self, transport):
+        from gomaxwebcam.discovery import GoProDeviceInfo
+        device = GoProDeviceInfo(product_id=0x0059, serial_number="C0000000000212", serial_suffix="212", camera_ip="172.22.112.51")
+        with patch("gomaxwebcam.discovery.find_gopro_device", AsyncMock(return_value=device)):
+            assert await transport.discover(timeout=5.0) is True
+
+    @pytest.mark.anyio
+    async def test_discover_without_a_camera_on_windows(self, transport):
+        with patch("gomaxwebcam.discovery.find_gopro_device", AsyncMock(return_value=None)), \
+                patch("gomaxwebcam.transport.usb.sys.platform", "win32"):
+            assert await transport.discover(timeout=5.0) is False
 
     @pytest.mark.anyio
     async def test_discover_sets_discovering_state(self, transport):

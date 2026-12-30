@@ -172,4 +172,4 @@ def test_summary_survives_hostile_contents(tmp_path, capsys):
     assert not set("\x1b\u202e") & set(captured.out)
     assert max(map(len, captured.out.splitlines())) < 250
     assert "too large" in captured.err
-    assert os.listdir(tmp_path) == ["1.json", "2.json", "3.json", "big.json"]
+    assert sorted(os.listdir(tmp_path)) == ["1.json", "2.json", "3.json", "big.json"]
