@@ -220,21 +220,12 @@ class TestUSBTransportDiscover:
         assert (TransportState.DISCONNECTED, TransportState.DISCOVERING) in states
 
     @pytest.mark.anyio
-    async def test_discover_import_error(self, transport):
-        """If open-gopro is not installed, discover should return False."""
-        from gomaxwebcam.transport.base import TransportState
-
+    async def test_discover_does_not_need_the_sdk(self, transport):
+        """USB works without open-gopro, which only Bluetooth setup uses."""
         import sys
-        saved = sys.modules.get("open_gopro")
-        sys.modules["open_gopro"] = None  # type: ignore
-        try:
-            result = await transport.discover()
-            assert result is False or transport.state == TransportState.ERROR
-        finally:
-            if saved is not None:
-                sys.modules["open_gopro"] = saved
-            else:
-                sys.modules.pop("open_gopro", None)
+        with patch.dict(sys.modules, {"open_gopro": None}):
+            await transport.discover()  # Must not raise
+
 
 
 # ---------------------------------------------------------------------------
@@ -490,7 +481,12 @@ class TestUSBTransportStream:
 
         assert transport.state == TransportState.CONNECTED
         assert transport.stream_info is None
-        mock_gopro.http_command.webcam_stop.assert_awaited_once()
+        # Once to end the session it found running, once to stop its own
+        assert mock_gopro.http_command.webcam_stop.await_count == 2
+        # Cameras refuse to start again right after leaving webcam mode
+        mock_gopro.http_command.webcam_exit.assert_not_awaited()
+
+        await transport.disconnect()
         mock_gopro.http_command.webcam_exit.assert_awaited_once()
 
     @pytest.mark.anyio
@@ -721,7 +717,7 @@ class TestUSBTransportStream:
     @pytest.mark.anyio
     async def test_start_stream_status_poll_timeout(self, transport, mock_gopro):
         """If status never reaches HIGH_POWER_PREVIEW, should return None."""
-        import gomaxwebcam.transport.usb as usb_mod
+        import gomaxwebcam.transport.http_transport as usb_mod
 
         # webcam_start succeeds but status always returns OFF
         mock_gopro.http_command.webcam_status = AsyncMock(return_value=MockGoProResp(
@@ -748,12 +744,12 @@ class TestUSBTransportStream:
             usb_mod.WEBCAM_STATUS_POLL_INTERVAL_S = orig_poll_interval
 
         assert info is None
-        assert "timeout" in (transport.stats.last_error or "").lower()
+        assert "in time" in (transport.stats.last_error or "")
 
     @pytest.mark.anyio
     async def test_start_stream_status_poll_errors_recover(self, transport, mock_gopro):
         """Status poll errors should be tolerated if status eventually succeeds."""
-        import gomaxwebcam.transport.usb as usb_mod
+        import gomaxwebcam.transport.http_transport as usb_mod
 
         call_count = 0
 
@@ -1022,7 +1018,7 @@ class TestUSBTransportKeepAlive:
         await transport.connect()
 
         await transport.keep_alive()
-        assert "Camera lost" in transport.stats.last_error
+        assert transport.stats.last_error == "The camera stopped responding."
 
     @pytest.mark.anyio
     async def test_health_check_streaming(self, transport, mock_gopro):

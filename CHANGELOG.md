@@ -1,0 +1,50 @@
+# Changelog
+
+## 2.0.0
+
+A rewrite. v1 was called GoProBridge, was shipped as an .exe, and did not run reliably for many people who tried it.
+
+### What was wrong in v1, and what changed
+
+- **It depended on things your PC might not have**: ffmpeg, a separately installed virtual camera, and
+  it came only as an .exe. v2 is installed with one Python command and brings its own video decoder and virtual camera.
+- **Setup took many steps.** v2 finds the camera, starts the video and opens the dashboard by itself. The main screen always
+  shows the one next thing to do.
+- **"GoPro Webcam" stayed in the camera list but showed nothing** once the v1 folder was moved or deleted. v2 copies the
+  virtual camera to Program Files, and notices when a registered one is dead.
+- **The picture could stay away after a disconnect.** v2 keeps retrying, holds the last picture meanwhile, and also notices
+  a camera that says it is streaming but sends nothing. A real HERO13 does that now and then.
+- **Errors were hard to understand.** Problems are now described in plain language, with what to do about them.
+
+### New
+
+- Dashboard in the browser: live picture, battery, pause, hide, turn off, resolution, field of view, recording, presets
+  and files of the camera.
+- **Help test with your GoPro**: a guided check of your camera with a short report you can read and email yourself.
+- Experimental, untested on a real camera: wireless use over home Wi-Fi (HERO12 and HERO13).
+- Runs from Python, so it should also work on macOS and Linux. Untested on real hardware there.
+
+### Tested
+
+HERO13 Black (firmware H24.01.02.14.00) over USB on Windows 11. Other cameras have only been simulated.
+
+### Known limits
+
+- The virtual camera files are not digitally signed.
+- The virtual camera does not appear in the Windows Camera app.
+- 480p is offered only by cameras that support it; the HERO13 does not.
+
+### Upgrading from v1 (GoProBridge)
+
+1. Quit GoProBridge. If you let it start with Windows, turn that off in Task Manager under **Startup apps**.
+2. Install v2 as described in the [README](README.md#install-on-windows). Your v1 settings are not carried over.
+3. Press **Install virtual camera** in the dashboard, even if a "GoPro Webcam" is already in your camera list.
+4. Choose **GoMaxWebcam** in Zoom, Teams or OBS. An old "GoPro Webcam" or "GoProBridge" entry may stay in the list;
+   it no longer shows a picture.
+5. Delete the v1 folder, and `%APPDATA%\GoProBridge` with its old settings.
+
+Charge mode is now **Turn webcam off**: the camera leaves webcam mode and stays powered over USB.
+
+## 1.0.1 and 1.0.0
+
+GoProBridge, the first version for Windows.

@@ -42,8 +42,8 @@ import logging
 import time
 from typing import Any, AsyncGenerator, Optional
 
-from fastapi import APIRouter, Request, HTTPException, Depends, Query
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi import APIRouter, Request
+from fastapi.responses import StreamingResponse
 
 from gomaxwebcam.dashboard.wizard_models import (
     BLEScanRequest,
@@ -58,7 +58,7 @@ from gomaxwebcam.dashboard.wizard_models import (
     WizardPhase,
     WizardStatus,
 )
-from gomaxwebcam.events import EventBus, Event, EventType
+from gomaxwebcam.events import Event, EventBus, EventType
 
 log = logging.getLogger("gomaxwebcam.dashboard.wizard")
 
@@ -151,6 +151,20 @@ class WizardState:
 # ---------------------------------------------------------------------------
 # Router factory
 # ---------------------------------------------------------------------------
+
+
+def _use_stored_credentials(request: Request) -> None:
+    """Give the running app the credentials the setup just saved."""
+    orch = getattr(request.app.state, "orchestrator", None)
+    if orch is None or not hasattr(orch, "use_cohn_credentials"):
+        return
+    try:
+        from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore
+        stored = [c for c in CohnCredentialStore().list_cameras() if c.is_valid]
+        if stored:
+            orch.use_cohn_credentials(stored[-1])
+    except Exception:
+        log.exception("Could not use the new Wi-Fi credentials")
 
 
 def create_wizard_router() -> APIRouter:
@@ -399,8 +413,8 @@ def create_wizard_router() -> APIRouter:
             try:
                 from gomaxwebcam.transport.cohn_orchestrator import (
                     COHNOrchestrator,
-                    OrchestratorStatus,
                     OrchestratorPhase,
+                    OrchestratorStatus,
                 )
 
                 orchestrator = COHNOrchestrator()
@@ -613,6 +627,9 @@ def create_wizard_router() -> APIRouter:
                 message="Run provisioning first (Step 3).",
             )
 
+        # The app can use them right away
+        _use_stored_credentials(request)
+
         # Try cached credentials first
         if wizard._last_credentials and wizard._last_credentials.provisioned:
             creds = wizard._last_credentials
@@ -643,7 +660,7 @@ def create_wizard_router() -> APIRouter:
             store = CohnCredentialStore(db_path=db_path) if db_path else CohnCredentialStore()
             cached = store.load_credentials(serial) if serial else None
             if cached and cached.is_valid:
-                log.info("Credentials confirmed (CohnCredentialStore): ip=%s, user=%s", cached.ip_address, cached.username)
+                log.info("Credentials confirmed (CohnCredentialStore): ip=%s, user=%s", cached.ip_address, cached.username)  # noqa: E501
 
                 wizard._notify_progress(WizardStatus(
                     phase=WizardPhase.COMPLETE,

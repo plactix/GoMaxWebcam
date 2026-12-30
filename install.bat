@@ -1,35 +1,16 @@
 @echo off
-:: GoMaxWebcam Installer — double-click to run setup
-:: Finds Python automatically and runs install.py
-
+rem Double-click to install GoMaxWebcam. Finds Python and runs install.py.
 setlocal
-
-:: Try py launcher first (official Python installer sets this up)
-where py >nul 2>&1
-if %errorlevel% equ 0 (
-    py -3 "%~dp0install.py" %*
-    goto :done
+for %%P in ("py -3" "python" "python3") do (
+    %%~P -c "import sys" >nul 2>&1 && (
+        %%~P "%~dp0install.py" %*
+        goto :done
+    )
 )
-
-:: Try python3
-where python3 >nul 2>&1
-if %errorlevel% equ 0 (
-    python3 "%~dp0install.py" %*
-    goto :done
-)
-
-:: Try python
-where python >nul 2>&1
-if %errorlevel% equ 0 (
-    python "%~dp0install.py" %*
-    goto :done
-)
-
 echo.
-echo  ERROR: Python not found.
-echo  Download Python 3.12+ from https://www.python.org/downloads/
-echo  Make sure to check "Add Python to PATH" during installation.
-echo.
-
+echo Python was not found. Get Python 3.12, 3.13 or 3.14 from
+echo https://www.python.org/downloads/ and tick "Add python.exe to PATH"
+echo in its installer. Then run this file again.
 :done
+echo.
 pause

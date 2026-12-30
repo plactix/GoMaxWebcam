@@ -1,4 +1,3 @@
-# GoMaxWebcam v2 — Cross-platform GoPro virtual camera utility
+# GoMaxWebcam v2: use a GoPro as a webcam
 
-from gomaxwebcam.events import EventBus, Event, EventType
-from gomaxwebcam.camera_manager import CameraManager, CameraManagerConfig
+__version__ = "2.0.0"

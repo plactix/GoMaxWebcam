@@ -1,26 +1,21 @@
 """
-test_tray.py — Tests for system tray icon module.
-
-Verifies:
-  - _make_icon generates a valid RGBA image of correct size
-  - _STATE_COLORS maps all expected states to colors
-  - Icon color reflects connection state (green/yellow/red/grey)
-  - run_tray creates a pystray.Icon with Open Dashboard and Quit menu items
-  - EventBus CONNECTION events update icon color and tooltip
-  - EventBus TRANSPORT events update tooltip transport name
-  - Quit action calls on_quit callback and stops the icon
-  - Open Dashboard action opens the dashboard URL in a browser
-  - Left-click default action opens the dashboard URL
-  - Unknown states fall back to grey default color
+test_tray.py — Tests for the system tray icon.
 """
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch, call
+import re
+import sys
+import time
+from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
-from gomaxwebcam.tray import _make_icon, _STATE_COLORS, _DEFAULT_COLOR, _ICON_SIZE
+from gomaxwebcam import tray
+from gomaxwebcam.dashboard import status_labels
+
+from gomaxwebcam.tray import _ICON_SIZE, _STATE_COLORS, _make_icon
 
 # All tests in this module are pure unit tests with mocks — no GoPro needed.
 pytestmark = pytest.mark.no_gopro_needed
@@ -66,231 +61,86 @@ class TestMakeIcon:
         assert green_img.getpixel((cx, cy)) != red_img.getpixel((cx, cy))
 
 
-# ---------------------------------------------------------------------------
-# State-to-color mapping tests
-# ---------------------------------------------------------------------------
+class FakeTray:
+    """Stands in for pystray: records the menu and ends run() on stop()."""
 
-class TestStateColors:
-    """Tests for the state-to-color mapping."""
+    SEPARATOR = object()
 
-    def test_streaming_is_green(self):
-        assert _STATE_COLORS["STREAMING"] == "#22c55e"
+    def __init__(self, monkeypatch):
+        self.items = {}
+        self.stopped = False
+        self.while_running = lambda: None
+        module = MagicMock(MenuItem=self._item, Icon=self._icon)
+        module.Menu.SEPARATOR = self.SEPARATOR
+        monkeypatch.setitem(sys.modules, "pystray", module)
+        monkeypatch.setattr(tray, "_POLL_S", 0.01)
 
-    def test_connected_is_green(self):
-        assert _STATE_COLORS["CONNECTED"] == "#22c55e"
+    def _item(self, text, action=None, default=False, enabled=True):
+        self.items[text if isinstance(text, str) else "status"] = (text, action, default)
 
-    def test_connecting_is_yellow(self):
-        assert _STATE_COLORS["CONNECTING"] == "#eab308"
+    def _icon(self, name, icon, title, menu):
+        self.icon, self.title = icon, title
+        return self
 
-    def test_discovering_is_yellow(self):
-        assert _STATE_COLORS["DISCOVERING"] == "#eab308"
+    def update_menu(self):
+        pass
 
-    def test_error_is_red(self):
-        assert _STATE_COLORS["ERROR"] == "#ef4444"
+    def stop(self):
+        self.stopped = True
 
-    def test_disconnected_is_grey(self):
-        assert _STATE_COLORS["DISCONNECTED"] == "#9ca3af"
+    def run(self):
+        self.while_running()
 
-    def test_freeze_frame_is_yellow(self):
-        assert _STATE_COLORS["FREEZE_FRAME"] == "#eab308"
+    def wait_for_title(self, title):
+        deadline = time.monotonic() + 5
+        while self.title != title and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert self.title == title
 
-    def test_stopped_is_grey(self):
-        assert _STATE_COLORS["STOPPED"] == "#9ca3af"
-
-    def test_paused_is_grey(self):
-        assert _STATE_COLORS["PAUSED"] == "#9ca3af"
-
-    def test_default_color_is_grey(self):
-        assert _DEFAULT_COLOR == "#9ca3af"
-
-    def test_unknown_state_falls_back_to_default(self):
-        """Unknown state key should not exist in mapping."""
-        assert "UNKNOWN_STATE" not in _STATE_COLORS
+    def colour(self):
+        return "#%02x%02x%02x" % self.icon.getpixel((_ICON_SIZE // 2, _ICON_SIZE // 2))[:3]
 
 
-# ---------------------------------------------------------------------------
-# run_tray integration tests (mocked pystray)
-# ---------------------------------------------------------------------------
+LIVE = {"state_label": "Live", "ui_state": "streaming"}
 
-class TestRunTray:
-    """Tests for run_tray() with mocked pystray and EventBus."""
 
-    @patch("gomaxwebcam.tray.webbrowser")
-    def test_creates_icon_with_correct_name(self, mock_wb):
-        """run_tray should create a pystray.Icon named 'GoMaxWebcam'."""
-        mock_icon_cls = MagicMock()
-        mock_icon_instance = MagicMock()
-        mock_icon_cls.return_value = mock_icon_instance
-        # Make icon.run() a no-op (don't block)
-        mock_icon_instance.run = MagicMock()
+def test_every_ui_state_has_a_colour():
+    source = Path(status_labels.__file__).read_text(encoding="utf-8")
+    used = set(re.findall(r'"(streaming|connecting|freeze_frame|error|paused)",\s*\)', source))
+    assert used and used <= set(_STATE_COLORS)
 
-        mock_menu_cls = MagicMock()
-        mock_menu_item_cls = MagicMock()
-        mock_menu_cls.SEPARATOR = "---"
 
-        mock_bus = MagicMock()
-        mock_bus.subscribe = MagicMock()
+def test_follows_the_status(monkeypatch):
+    fake = FakeTray(monkeypatch)
+    status = dict(LIVE)
 
-        with patch.dict("sys.modules", {
-            "pystray": MagicMock(
-                Icon=mock_icon_cls,
-                Menu=mock_menu_cls,
-                MenuItem=mock_menu_item_cls,
-            ),
-        }):
-            from gomaxwebcam.tray import run_tray
-            run_tray(
-                dashboard_url="http://localhost:8080/?token=abc",
-                event_bus=mock_bus,
-                on_quit=MagicMock(),
-            )
+    def scenario():
+        fake.wait_for_title("GoMaxWebcam: Live")
+        assert fake.colour() == _STATE_COLORS["streaming"]
+        assert fake.items["status"][0](None) == "Live"
+        status.update(state_label="Camera lost", ui_state="error")
+        fake.wait_for_title("GoMaxWebcam: Camera lost")
+        assert fake.colour() == _STATE_COLORS["error"]
 
-        # Verify Icon was created with name="GoMaxWebcam"
-        mock_icon_cls.assert_called_once()
-        kwargs = mock_icon_cls.call_args
-        assert kwargs.kwargs.get("name") == "GoMaxWebcam" or \
-            (kwargs.args and kwargs.args[0] == "GoMaxWebcam") or \
-            kwargs[1].get("name") == "GoMaxWebcam"
+    fake.while_running = scenario
+    tray.run_tray("http://x/", lambda: dict(status), MagicMock())
 
-    def test_quit_menu_action_calls_on_quit(self):
-        """Selecting Quit from the menu should invoke the on_quit callback."""
-        on_quit = MagicMock()
-        mock_icon_instance = MagicMock()
 
-        # Capture the quit action from MenuItem calls
-        menu_items = []
-        mock_menu_item = MagicMock(side_effect=lambda *a, **kw: menu_items.append((a, kw)) or MagicMock())
+def test_a_left_click_opens_the_dashboard(monkeypatch):
+    fake = FakeTray(monkeypatch)
+    opened = MagicMock()
+    monkeypatch.setattr(tray.webbrowser, "open", opened)
+    tray.run_tray("http://x/?token=t", lambda: LIVE, MagicMock())
+    _, action, is_default = fake.items["Open Dashboard"]
+    assert is_default
+    action()
+    opened.assert_called_once_with("http://x/?token=t")
 
-        mock_pystray = MagicMock()
-        mock_pystray.Icon = MagicMock(return_value=mock_icon_instance)
-        mock_pystray.Menu = MagicMock()
-        mock_pystray.Menu.SEPARATOR = "---"
-        mock_pystray.MenuItem = mock_menu_item
-        mock_icon_instance.run = MagicMock()
 
-        mock_bus = MagicMock()
-
-        with patch.dict("sys.modules", {"pystray": mock_pystray}):
-            from gomaxwebcam.tray import run_tray
-            run_tray(
-                dashboard_url="http://localhost:8080/?token=abc",
-                event_bus=mock_bus,
-                on_quit=on_quit,
-            )
-
-        # Find the "Quit" menu item and call its action
-        quit_items = [
-            (a, kw) for a, kw in menu_items
-            if len(a) >= 1 and a[0] == "Quit"
-        ]
-        assert len(quit_items) >= 1, f"Expected a 'Quit' MenuItem, got: {menu_items}"
-
-        # The second positional arg is the action callback
-        quit_action = quit_items[0][0][1]
-        quit_action()
-
-        on_quit.assert_called_once()
-        mock_icon_instance.stop.assert_called_once()
-
-    @patch("gomaxwebcam.tray.webbrowser")
-    def test_open_dashboard_menu_opens_url(self, mock_wb):
-        """Open Dashboard menu item should open the dashboard URL."""
-        mock_icon_instance = MagicMock()
-        mock_icon_instance.run = MagicMock()
-
-        menu_items = []
-        mock_menu_item = MagicMock(side_effect=lambda *a, **kw: menu_items.append((a, kw)) or MagicMock())
-
-        mock_pystray = MagicMock()
-        mock_pystray.Icon = MagicMock(return_value=mock_icon_instance)
-        mock_pystray.Menu = MagicMock()
-        mock_pystray.Menu.SEPARATOR = "---"
-        mock_pystray.MenuItem = mock_menu_item
-
-        mock_bus = MagicMock()
-
-        dashboard_url = "http://localhost:8080/?token=secret123"
-
-        with patch.dict("sys.modules", {"pystray": mock_pystray}):
-            from gomaxwebcam.tray import run_tray
-            run_tray(
-                dashboard_url=dashboard_url,
-                event_bus=mock_bus,
-                on_quit=MagicMock(),
-            )
-
-        # Find the "Open Dashboard" menu item
-        dash_items = [
-            (a, kw) for a, kw in menu_items
-            if len(a) >= 1 and a[0] == "Open Dashboard"
-        ]
-        assert len(dash_items) >= 1
-
-        # Call the action
-        dash_action = dash_items[0][0][1]
-        dash_action()
-
-        mock_wb.open.assert_called_with(dashboard_url)
-
-    def test_initial_tooltip_shows_disconnected(self):
-        """Initial tooltip should show DISCONNECTED state."""
-        mock_icon_instance = MagicMock()
-        mock_icon_instance.run = MagicMock()
-
-        mock_pystray = MagicMock()
-        mock_pystray.Icon = MagicMock(return_value=mock_icon_instance)
-        mock_pystray.Menu = MagicMock()
-        mock_pystray.Menu.SEPARATOR = "---"
-        mock_pystray.MenuItem = MagicMock()
-
-        mock_bus = MagicMock()
-
-        with patch.dict("sys.modules", {"pystray": mock_pystray}):
-            from gomaxwebcam.tray import run_tray
-            run_tray(
-                dashboard_url="http://localhost:8080/",
-                event_bus=mock_bus,
-                on_quit=MagicMock(),
-            )
-
-        # Check the title kwarg passed to Icon constructor
-        icon_call = mock_pystray.Icon.call_args
-        title = icon_call.kwargs.get("title", "") if icon_call.kwargs else ""
-        if not title and len(icon_call.args) >= 4:
-            title = icon_call.args[3]
-        assert "DISCONNECTED" in title
-
-    def test_listener_thread_started_as_daemon(self):
-        """Event listener thread should be a daemon thread."""
-        mock_icon_instance = MagicMock()
-        started_threads = []
-
-        # Capture thread start calls
-        original_thread_init = MagicMock()
-
-        mock_pystray = MagicMock()
-        mock_pystray.Icon = MagicMock(return_value=mock_icon_instance)
-        mock_pystray.Menu = MagicMock()
-        mock_pystray.Menu.SEPARATOR = "---"
-        mock_pystray.MenuItem = MagicMock()
-        mock_icon_instance.run = MagicMock()
-
-        mock_bus = MagicMock()
-
-        with patch.dict("sys.modules", {"pystray": mock_pystray}):
-            with patch("gomaxwebcam.tray.threading.Thread") as mock_thread_cls:
-                mock_thread = MagicMock()
-                mock_thread_cls.return_value = mock_thread
-
-                from gomaxwebcam.tray import run_tray
-                run_tray(
-                    dashboard_url="http://localhost:8080/",
-                    event_bus=mock_bus,
-                    on_quit=MagicMock(),
-                )
-
-                # Verify Thread was created as daemon
-                thread_call = mock_thread_cls.call_args
-                assert thread_call.kwargs.get("daemon") is True
-                assert thread_call.kwargs.get("name") == "tray-event-listener"
-                mock_thread.start.assert_called_once()
+def test_quit_stops_the_icon_and_the_app(monkeypatch):
+    fake = FakeTray(monkeypatch)
+    on_quit = MagicMock()
+    tray.run_tray("http://x/", lambda: LIVE, on_quit)
+    fake.items["Quit"][1]()
+    assert fake.stopped
+    on_quit.assert_called_once()

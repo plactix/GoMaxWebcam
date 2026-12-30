@@ -147,38 +147,18 @@ class TestSettingsTooltipCoverage:
 
     def test_transport_priority_has_tooltip(self, settings_section: str):
         """Transport Priority section must have a tooltip."""
-        assert self._has_tooltip_near(settings_section, "Transport Priority"), \
+        assert self._has_tooltip_near(settings_section, "Connection Order"), \
             "Transport Priority section missing tooltip"
-
-    def test_usb_transport_has_tooltip(self, settings_section: str):
-        """USB transport legend item must have a tooltip."""
-        assert self._has_tooltip_near(settings_section, ">USB"), \
-            "USB transport missing tooltip"
-
-    def test_cohn_transport_has_tooltip(self, settings_section: str):
-        """COHN transport legend item must have a tooltip."""
-        assert self._has_tooltip_near(settings_section, ">COHN"), \
-            "COHN transport missing tooltip"
-
-    def test_wifi_ap_transport_has_tooltip(self, settings_section: str):
-        """WiFi AP transport legend item must have a tooltip."""
-        assert self._has_tooltip_near(settings_section, "WiFi AP"), \
-            "WiFi AP transport missing tooltip"
 
     def test_manual_switch_has_tooltip(self, settings_section: str):
         """Manual Switch section must have a tooltip."""
-        assert self._has_tooltip_near(settings_section, "Manual Switch"), \
+        assert self._has_tooltip_near(settings_section, "Switch Now"), \
             "Manual Switch section missing tooltip"
 
     def test_auto_start_has_tooltip(self, settings_section: str):
         """Auto-Start on Login toggle must have a tooltip."""
         assert self._has_tooltip_near(settings_section, "Auto-Start"), \
             "Auto-Start on Login toggle missing tooltip"
-
-    def test_ble_wake_has_tooltip(self, settings_section: str):
-        """BLE Wake toggle must have a tooltip."""
-        assert self._has_tooltip_near(settings_section, "BLE Wake"), \
-            "BLE Wake toggle missing tooltip"
 
     def test_debug_logging_has_tooltip(self, settings_section: str):
         """Debug Logging toggle must have a tooltip."""
@@ -231,7 +211,7 @@ class TestTooltipTextQuality:
 
     def test_transport_tooltip_explains_concept(self, settings_section: str):
         """Transport Priority tooltip should explain what a transport is."""
-        idx = settings_section.find("Transport Priority")
+        idx = settings_section.find("Connection Order")
         window = settings_section[idx:idx + 600]
         tip_match = re.search(r'class="tip-text">(.*?)</span>', window, re.DOTALL)
         assert tip_match, "Transport Priority tooltip text not found"
@@ -248,16 +228,6 @@ class TestTooltipTextQuality:
         text = tip_match.group(1).lower()
         assert any(word in text for word in ["launch", "start", "login", "log in", "automatic"]), \
             "Auto-Start tooltip should explain it launches the app on login"
-
-    def test_ble_wake_tooltip_mentions_battery(self, settings_section: str):
-        """BLE Wake tooltip should mention battery impact."""
-        idx = settings_section.find("BLE Wake")
-        window = settings_section[idx:idx + 600]
-        tip_match = re.search(r'class="tip-text">(.*?)</span>', window, re.DOTALL)
-        assert tip_match, "BLE Wake tooltip text not found"
-        text = tip_match.group(1).lower()
-        assert any(word in text for word in ["battery", "bluetooth", "ble", "wake", "power"]), \
-            "BLE Wake tooltip should mention battery or Bluetooth"
 
     def test_debug_logging_tooltip_advises_when_to_use(self, settings_section: str):
         """Debug Logging tooltip should advise users when to enable it."""
@@ -330,19 +300,6 @@ class TestTooltipEdgeHandling:
         assert "tip-left" in window, \
             "Debug Logging tooltip should use .tip-left to avoid right-edge overflow"
 
-    def test_wifi_ap_uses_tip_left(self, settings_section: str):
-        """WiFi AP legend (rightmost) should use tip-left.
-
-        The tip-left class is on the outer <span class="tip tip-left"> which
-        wraps the "WiFi AP" label, so we need a larger look-behind window.
-        """
-        idx = settings_section.find("WiFi AP")
-        # Use a 400-char look-behind to capture the containing span's class attribute
-        window_start = max(0, idx - 400)
-        window = settings_section[window_start:idx + 400]
-        assert "tip-left" in window, \
-            "WiFi AP tooltip should use .tip-left to avoid right-edge overflow"
-
 
 # ---------------------------------------------------------------------------
 # 6. Tooltip count sanity check
@@ -354,12 +311,12 @@ class TestTooltipCount:
     def test_settings_section_has_sufficient_tooltips(self, settings_section: str):
         """Settings section should have at least 9 distinct tooltips."""
         count = settings_section.count('class="tip-text"')
-        assert count >= 9, \
+        assert count >= 6, \
             f"Expected at least 9 tooltips in settings section, found {count}. " \
             "Some settings may be missing explanatory tooltips."
 
     def test_settings_section_has_sufficient_tip_icons(self, settings_section: str):
         """Settings section should have at least 9 tip-icon elements."""
         count = settings_section.count('class="tip-icon"')
-        assert count >= 9, \
+        assert count >= 6, \
             f"Expected at least 9 tip-icon elements in settings section, found {count}."

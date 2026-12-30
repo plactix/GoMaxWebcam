@@ -38,19 +38,19 @@ Thread safety:
 Usage:
     sink = VirtualCameraSink()
     sink.start()                        # Opens device, starts consumer thread
-    sink.submit_frame(rgb24_array)      # Called from decode thread
+    sink.submit_frame(bgr24_array)      # Called from decode thread
     sink.stop()                         # Closes device on app exit
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import platform
 import queue
-import sys
 import threading
 import time
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 
@@ -82,8 +82,36 @@ _PLACEHOLDER_COLOR = (40, 40, 40)
 #: Timeout for consumer thread join on stop() — seconds
 _THREAD_JOIN_TIMEOUT = 5.0
 
-#: Timeout for queue.get() in consumer loop — allows periodic stop checks
-_QUEUE_GET_TIMEOUT = 0.05  # 50ms
+# Without a new frame for this long, the last one is repeated at full rate
+_LIVE_GAP_S = 0.1
+
+# How often the output thread looks for a new frame
+_POLL_S = 0.003
+
+#: How often to look for a virtual camera while none is available
+_REOPEN_INTERVAL = 5.0
+
+#: Set to "none" to never open a virtual camera (tests, headless machines)
+ENV_VIRTUAL_CAMERA = "GOMAXWEBCAM_VIRTUAL_CAMERA"
+
+
+class _NullCamera:
+    """Stands in for the device so preview works without a virtual camera."""
+
+    device = ""
+
+    def __init__(self) -> None:
+        self._next = time.monotonic()
+
+    def send(self, frame: np.ndarray) -> None:
+        pass
+
+    def sleep_until_next_frame(self) -> None:
+        self._next = max(self._next + _FRAME_INTERVAL, time.monotonic())
+        time.sleep(max(0.0, self._next - time.monotonic()))
+
+    def close(self) -> None:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -114,19 +142,13 @@ def _detect_backend() -> Optional[str]:
 
 
 def _backend_available(backend: str) -> bool:
-    """Check if a pyvirtualcam backend is available without opening a device.
+    """Whether pyvirtualcam was built with this backend.
 
-    Args:
-        backend: Backend name ('unitycapture', 'obs', 'v4l2loopback').
-
-    Returns:
-        True if the backend appears to be installed/available.
+    This says nothing about the driver being installed; only opening the
+    device tells, which start() does.
     """
     try:
-        import pyvirtualcam
-        # pyvirtualcam doesn't expose a "check" API — we rely on the import
-        # succeeding and the backend being compiled in. The actual device open
-        # happens in start(). This is a best-effort check.
+        import pyvirtualcam  # noqa: F401
         return True
     except ImportError:
         return False
@@ -178,7 +200,8 @@ class VirtualCameraSink:
         self._active_backend: Optional[str] = None
 
         # pyvirtualcam.Camera instance (only touched by consumer thread)
-        self._cam = None
+        self._cam: Any = None
+        self._last_open_attempt: float = 0.0
 
         # Frame queue: decode thread submits, consumer thread reads
         self._frame_queue: queue.Queue[np.ndarray] = queue.Queue(
@@ -190,6 +213,7 @@ class VirtualCameraSink:
         self._last_frame_lock = threading.Lock()
 
         # Cached placeholder frame — allocated once, reused to avoid 6MB/frame at 30fps
+        self._repeat_at = 0.0
         self._placeholder_frame: Optional[np.ndarray] = None
 
         # Consumer thread
@@ -223,6 +247,19 @@ class VirtualCameraSink:
         return self._active_backend
 
     @property
+    def output_available(self) -> bool:
+        """True when frames reach a virtual camera other apps can select."""
+        return self._cam is not None and not isinstance(self._cam, _NullCamera)
+
+    @property
+    def output_device(self) -> str:
+        """The name other apps show for the virtual camera, or ""."""
+        if not self.output_available:
+            return ""
+        device = getattr(self._cam, "device", "")
+        return device if isinstance(device, str) and device else self.device_name
+
+    @property
     def frames_sent(self) -> int:
         """Total frames sent to the virtual camera (live + freeze)."""
         return self._frames_sent
@@ -250,70 +287,32 @@ class VirtualCameraSink:
 
     # -- Lifecycle -----------------------------------------------------------
 
-    def start(self) -> bool:
+    def start(self, allow_preview_only: bool = False) -> bool:
         """Open the virtual camera device and start the consumer thread.
 
         After this returns True, the device appears in downstream app camera
         lists. The consumer thread begins sending placeholder frames at 30fps
         until real frames are submitted.
 
+        Args:
+            allow_preview_only: Start even when no virtual camera is installed,
+                so the dashboard preview works. The sink keeps looking for a
+                device and switches to it as soon as one can be opened.
+
         Returns:
-            True if the device was opened and consumer thread started.
+            True if the consumer thread started.
         """
         if self.is_running:
             log.warning("Virtual camera sink already running")
             return True
 
-        # Detect or validate backend
-        backend = self._requested_backend or _detect_backend()
-        if backend is None:
-            log.error(
-                "No virtual camera backend available. Install one of: "
-                "Unity Capture (Windows), OBS VirtualCam (Windows/macOS), "
-                "v4l2loopback (Linux)"
-            )
-            return False
-
-        # Open the pyvirtualcam device
-        try:
-            import pyvirtualcam
-
-            cam_kwargs: dict = {
-                "width": self.width,
-                "height": self.height,
-                "fps": self.fps,
-                "fmt": pyvirtualcam.PixelFormat.BGR,
-                "backend": backend,
-            }
-
-            # Unity Capture supports custom device names
-            if backend == "unitycapture":
-                cam_kwargs["device"] = self.device_name
-
-            self._cam = pyvirtualcam.Camera(**cam_kwargs)
-            self._active_backend = backend
-
-            log.info(
-                "Virtual camera opened: device='%s', backend=%s, "
-                "resolution=%dx%d@%dfps, actual_device='%s'",
-                self.device_name,
-                backend,
-                self.width,
-                self.height,
-                self.fps,
-                self._cam.device,
-            )
-
-        except ImportError:
-            log.error("pyvirtualcam not installed. Run: pip install pyvirtualcam")
-            return False
-        except RuntimeError as exc:
-            log.error(
-                "Failed to open virtual camera with backend '%s': %s",
-                backend,
-                exc,
-            )
-            return False
+        self._cam = self._open_device()
+        if self._cam is None:
+            if not allow_preview_only:
+                return False
+            log.warning("No virtual camera could be opened; continuing with preview only")
+            self._cam = _NullCamera()
+        self._last_open_attempt = time.monotonic()
 
         # Reset state
         self._stop_event.clear()
@@ -346,6 +345,88 @@ class VirtualCameraSink:
 
         log.info("Virtual camera consumer thread started")
         return True
+
+    def _open_device(self) -> Any:
+        """Open the first virtual camera that works, or return None.
+
+        Tries our own Unity Capture device, then any other Unity Capture
+        device (installed under another name, e.g. by an older version), then
+        the platform's other backends.
+        """
+        if os.environ.get(ENV_VIRTUAL_CAMERA, "").lower() == "none":
+            return None
+
+        preferred = self._requested_backend or _detect_backend()
+        if preferred is None:
+            log.error(
+                "No virtual camera backend available. Install one of: "
+                "Unity Capture (Windows), OBS VirtualCam (Windows/macOS), "
+                "v4l2loopback (Linux)"
+            )
+            return None
+
+        try:
+            import pyvirtualcam
+        except ImportError:
+            log.error("pyvirtualcam not installed. Run: pip install pyvirtualcam")
+            return None
+
+        attempts: list[tuple[str, Optional[str]]] = [(preferred, None)]
+        if preferred == "unitycapture":
+            attempts = [(preferred, name) for name in self._unity_capture_names()]
+            if self._requested_backend is None:
+                attempts.append(("obs", None))
+
+        for backend, device in attempts:
+            cam_kwargs: dict = {
+                "width": self.width,
+                "height": self.height,
+                "fps": self.fps,
+                "fmt": pyvirtualcam.PixelFormat.BGR,
+                "backend": backend,
+            }
+            if device is not None:
+                cam_kwargs["device"] = device
+            try:
+                cam = pyvirtualcam.Camera(**cam_kwargs)
+            except Exception as exc:
+                log.debug("Virtual camera %s (%s) not usable: %s", backend, device or "any", exc)
+                continue
+            self._active_backend = backend
+            log.info(
+                "Virtual camera opened: device='%s', backend=%s, %dx%d@%dfps",
+                cam.device, backend, self.width, self.height, self.fps,
+            )
+            return cam
+        return None
+
+    def _unity_capture_names(self) -> list[Optional[str]]:
+        """Device names worth opening, ours first.
+
+        Opening succeeds even when the driver's files were deleted, although no
+        app can then show the picture. Such leftovers are skipped here.
+        """
+        from gomaxwebcam.driver import unity_capture_devices
+        devices = unity_capture_devices()
+        if devices is None:
+            return [self.device_name, None]
+        for device in devices:
+            if not device.usable:
+                log.debug("Virtual camera '%s' is registered but its files are missing", device.name)
+        names = [device.name for device in devices if device.usable]
+        return sorted(names, key=lambda name: name != self.device_name)
+
+    def _retry_open_device(self) -> None:
+        """While in preview-only mode, switch to a device once one exists."""
+        if self.output_available or self._cam is None:
+            return
+        now = time.monotonic()
+        if now - self._last_open_attempt < _REOPEN_INTERVAL:
+            return
+        self._last_open_attempt = now
+        cam = self._open_device()
+        if cam is not None:
+            self._cam = cam
 
     def stop(self) -> None:
         """Stop the consumer thread and close the virtual camera device.
@@ -441,15 +522,13 @@ class VirtualCameraSink:
 
         while not self._stop_event.is_set():
             try:
+                self._retry_open_device()
                 frame = self._get_next_frame()
                 if frame is not None:
                     self._send_to_device(frame, is_freeze=False)
                 else:
                     # No new frame — send freeze-frame
                     self._send_freeze_frame()
-
-                # FPS pacing: use pyvirtualcam's built-in timing
-                self._sleep_until_next_frame()
 
                 # Update FPS stats
                 self._update_fps_stats()
@@ -462,15 +541,27 @@ class VirtualCameraSink:
         log.debug("Consumer loop exited")
 
     def _get_next_frame(self) -> Optional[np.ndarray]:
-        """Try to get the next frame from the queue.
+        """Wait for the next frame.
 
-        Returns:
-            The next RGB24 frame, or None if the queue is empty.
+        Live frames are passed on as they arrive, so the output follows the
+        camera's own rate (25 or 30 fps). Returns None when it is time to repeat
+        the last frame because the video has stopped.
         """
-        try:
-            return self._frame_queue.get(timeout=_QUEUE_GET_TIMEOUT)
-        except queue.Empty:
-            return None
+        while not self._stop_event.is_set():
+            try:
+                frame = self._frame_queue.get_nowait()
+                self._repeat_at = time.monotonic() + _LIVE_GAP_S
+                return frame
+            except queue.Empty:
+                pass
+            now = time.monotonic()
+            if now >= self._repeat_at:
+                # Counting from the due time keeps the average rate exact
+                self._repeat_at = max(self._repeat_at + _FRAME_INTERVAL, now)
+                return None
+            # queue.get(timeout) rounds up to 16 ms on Windows; sleep does not
+            time.sleep(min(_POLL_S, self._repeat_at - now))
+        return None
 
     def _send_to_device(self, frame: np.ndarray, is_freeze: bool = False) -> bool:
         """Send a frame to the pyvirtualcam device.
@@ -478,7 +569,7 @@ class VirtualCameraSink:
         Handles resize if needed and updates statistics.
 
         Args:
-            frame: RGB24 numpy array.
+            frame: BGR24 numpy array.
             is_freeze: True if this is a re-sent freeze-frame.
 
         Returns:
@@ -558,15 +649,14 @@ class VirtualCameraSink:
     def _resize_frame(self, frame: np.ndarray) -> np.ndarray:
         """Resize a frame to the target 1920x1080 resolution.
 
-        Uses numpy-based nearest-neighbor resize to avoid OpenCV dependency.
-        For production quality, this could use Pillow or a more sophisticated
-        algorithm, but nearest-neighbor is fast and sufficient for webcam use.
+        Only a safety net: the decoder already scales to this size with proper
+        filtering. This is a plain nearest-neighbour copy.
 
         Args:
-            frame: RGB24 numpy array of any resolution.
+            frame: BGR24 numpy array of any resolution.
 
         Returns:
-            Resized RGB24 numpy array at 1920x1080.
+            Resized BGR24 numpy array at 1920x1080.
         """
         src_h, src_w = frame.shape[:2]
 
@@ -582,20 +672,6 @@ class VirtualCameraSink:
         col_indices = np.clip(col_indices, 0, src_w - 1)
 
         return frame[row_indices][:, col_indices]
-
-    def _sleep_until_next_frame(self) -> None:
-        """Sleep until the next frame should be sent (maintains 30fps).
-
-        Uses pyvirtualcam's built-in timing for accurate FPS pacing.
-        """
-        if self._cam is not None:
-            try:
-                self._cam.sleep_until_next_frame()
-            except Exception:
-                # Camera may have been closed — fall back to manual sleep
-                time.sleep(_FRAME_INTERVAL)
-        else:
-            time.sleep(_FRAME_INTERVAL)
 
     def _update_fps_stats(self) -> None:
         """Update the rolling FPS measurement over 1-second windows."""
@@ -623,6 +699,8 @@ class VirtualCameraSink:
             "running": self.is_running,
             "backend": self._active_backend,
             "device_name": self.device_name,
+            "output_available": self.output_available,
+            "output_device": self.output_device,
             "resolution": f"{self.width}x{self.height}",
             "fps_target": self.fps,
             "fps_actual": round(self._fps_actual, 1),

@@ -70,7 +70,7 @@ def _make_mock_transport(name: str, *, discover_ok: bool = True,
 
 class FakeDeviceInfo:
     """Minimal fake GoProDeviceInfo for USB presence detection."""
-    def __init__(self, serial: str = "C3531350067212", ip: str = "172.22.112.51"):
+    def __init__(self, serial: str = "C0000000000212", ip: str = "172.22.112.51"):
         self.serial_number = serial
         self.camera_ip = ip
 

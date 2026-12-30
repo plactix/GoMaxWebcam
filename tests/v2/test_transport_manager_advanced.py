@@ -405,7 +405,7 @@ class TestForceFailoverEdgeCases:
 
         ok = await manager.force_failover("COHN")
         assert ok is False
-        # Should still be on USB (unchanged)
+        # The connection that worked before is restored right away
         assert manager.active_transport_name == "USB"
 
         await manager.stop()

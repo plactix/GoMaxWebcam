@@ -32,22 +32,37 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import secrets
+import sys
 from pathlib import Path
-from typing import AsyncGenerator, Optional
+from typing import Any, AsyncGenerator, Optional
 
-from fastapi import FastAPI, Request, HTTPException, Depends, Query
-from fastapi.responses import StreamingResponse, JSONResponse, HTMLResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from gomaxwebcam.dashboard.status_tracker import CameraStatusTracker, CameraStatus
+from gomaxwebcam import __version__
+from gomaxwebcam.dashboard.status_tracker import CameraStatus, CameraStatusTracker
 from gomaxwebcam.dashboard.wizard import WizardState, create_wizard_router
-from gomaxwebcam.events import EventBus, Event, EventType
+from gomaxwebcam.events import EventBus, EventType
 
 log = logging.getLogger("gomaxwebcam.dashboard.app")
 
+#: Shown when the camera answers a command with an error or not at all
+CAMERA_FAILED = "The camera did not accept that. Check that it is on and not showing a menu."
+
+#: Stored when no certificate is known, so the camera's identity is not checked
+NO_CERTIFICATE = "none"
+
 # Directory containing static frontend files (index.html, etc.)
 STATIC_DIR = Path(__file__).parent / "static"
+
+
+def _wireless_available() -> bool:
+    """Whether the optional packages for the experimental Wi-Fi setup are there."""
+    from importlib.util import find_spec
+    return all(find_spec(name) is not None for name in ("bleak", "open_gopro"))
 
 
 def create_app(
@@ -83,7 +98,8 @@ def create_app(
 
     app = FastAPI(
         title="GoMaxWebcam Dashboard",
-        version="2.0.0",
+        version=__version__,
+        openapi_url=None,
         docs_url=None,    # Disable Swagger UI in production
         redoc_url=None,
     )
@@ -296,7 +312,12 @@ def create_app(
         html = index_path.read_text(encoding="utf-8")
         # Inject the auth token so the frontend can authenticate API calls
         html = html.replace("__AUTH_TOKEN__", request.app.state.auth_token)
-        return HTMLResponse(content=html)
+        html = html.replace("__APP_VERSION__", __version__)
+        # The address holds the access token: never pass it on or keep a copy
+        return HTMLResponse(content=html, headers={
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-store",
+        })
 
     # -- Pipeline metrics endpoints --
 
@@ -381,7 +402,11 @@ def create_app(
         # Apply via orchestrator if available
         orch = getattr(request.app.state, "orchestrator", None)
         if orch and hasattr(orch, "set_resolution"):
-            await orch.set_resolution(resolution)
+            if not await orch.set_resolution(resolution):
+                return JSONResponse(
+                    status_code=502,
+                    content={"error": "The camera did not restart its video with this setting."},
+                )
 
         log.info("Resolution set to %s", resolution)
         return JSONResponse(content={"ok": True, "resolution": resolution})
@@ -408,7 +433,11 @@ def create_app(
 
         orch = getattr(request.app.state, "orchestrator", None)
         if orch and hasattr(orch, "set_fov"):
-            await orch.set_fov(fov)
+            if not await orch.set_fov(fov):
+                return JSONResponse(
+                    status_code=502,
+                    content={"error": "The camera did not restart its video with this setting."},
+                )
 
         log.info("FOV set to %s", fov)
         return JSONResponse(content={"ok": True, "fov": fov})
@@ -444,7 +473,10 @@ def create_app(
         if orch:
             tm = getattr(orch, "transport_manager", None)
             if tm:
-                tm._config.priority = [p.upper().replace("WIFI_AP", "WiFi AP") for p in priority_lower]
+                registered = tm.registered_transports
+                names = [p.upper() for p in priority_lower if p.upper() in registered]
+                if names:
+                    tm._config.priority = names
 
         log.info("Transport priority set to %s", priority_lower)
         return JSONResponse(content={"ok": True, "priority": priority_lower})
@@ -491,11 +523,13 @@ def create_app(
 
         success = await tm.force_failover(normalized)
         log.info("Transport switch to '%s': %s", normalized, "success" if success else "failed")
-        return JSONResponse(content={
-            "ok": success,
-            "transport": normalized,
-            "detail": "switched" if success else "switch failed",
-        })
+        content = {"ok": success, "transport": normalized}
+        if not success:
+            content["error"] = (
+                "Could not connect over Wi\u2011Fi. Is the camera set up for it and switched on?"
+                if normalized == "COHN" else "No GoPro found on USB."
+            )
+        return JSONResponse(content=content)
 
     @app.post("/api/settings/auto-start")
     async def set_auto_start(
@@ -509,6 +543,13 @@ def create_app(
         """
         body = await request.json()
         enabled = bool(body.get("enabled", False))
+
+        from gomaxwebcam import autostart
+        if autostart.is_supported() and not await asyncio.to_thread(autostart.set_enabled, enabled):
+            return JSONResponse(
+                status_code=500,
+                content={"error": "Windows did not allow changing the startup setting."},
+            )
 
         cfg = _load_config(request)
         if cfg:
@@ -538,15 +579,19 @@ def create_app(
                 content={"error": "Config not available"},
             )
 
-        _VALID_BLE_WAKE_MODES = {"always_on", "battery_saver"}
+        valid_ble_wake_modes = {"always_on", "battery_saver"}
         if "ble_wake_mode" in body:
             mode = body["ble_wake_mode"]
-            if mode in _VALID_BLE_WAKE_MODES:
+            if mode in valid_ble_wake_modes:
                 cfg.transport.ble_wake_mode = mode
             else:
                 log.warning("Ignoring invalid ble_wake_mode=%r", mode)
         if "debug_logging" in body:
             cfg.logging.debug = bool(body["debug_logging"])
+            logging.getLogger("gomaxwebcam").setLevel(
+                logging.DEBUG if cfg.logging.debug else logging.INFO)
+        if "open_browser_on_start" in body:
+            cfg.dashboard.open_browser_on_start = bool(body["open_browser_on_start"])
         if "auto_start" in body:
             cfg.dashboard.auto_start = bool(body["auto_start"])
 
@@ -582,6 +627,9 @@ def create_app(
                 "open_browser_on_start": cfg.dashboard.open_browser_on_start,
                 "udp_port": cfg.advanced.udp_port,
             },
+            "wireless": _wireless_available(),
+            "wireless_command": "" if getattr(sys, "frozen", False)
+            else f'"{sys.executable}" -m pip install open-gopro bleak',
             "transport_status": tm_status,
         })
 
@@ -594,9 +642,8 @@ def create_app(
     ) -> JSONResponse:
         """Toggle stream pause / resume via the keyboard shortcut (P key).
 
-        Uses the pipeline freeze/unfreeze mechanism:
-        - pause=true  → pipeline.freeze()  — holds last frame in virtual camera
-        - pause=false → pipeline.unfreeze() — resumes on next decoded frame
+        - paused=true  → other apps keep seeing the current picture
+        - paused=false → live video again
 
         Body: {"paused": true|false}
 
@@ -617,11 +664,11 @@ def create_app(
             })
 
         if want_pause:
-            pipeline.freeze()
-            log.info("Stream paused via keyboard shortcut")
+            pipeline.pause()
+            log.info("Stream paused")
         else:
-            pipeline.unfreeze()
-            log.info("Stream resumed via keyboard shortcut")
+            pipeline.resume()
+            log.info("Stream resumed")
 
         return JSONResponse(content={"ok": True, "paused": want_pause})
 
@@ -656,13 +703,24 @@ def create_app(
         # Empty string → use the priority list rather than a specific transport.
         async def _safe_reconnect():
             try:
-                await tm.force_failover("")
+                await tm.reconnect()
             except Exception as e:
                 log.error("Keyboard reconnect failed: %s", e, exc_info=True)
 
-        asyncio.create_task(_safe_reconnect(), name="kbd-reconnect")
+        task = asyncio.create_task(_safe_reconnect(), name="kbd-reconnect")
+        request.app.state.reconnect_task = task  # Keeps it from being collected
         log.info("Reconnect triggered via keyboard shortcut")
         return JSONResponse(content={"ok": True, "detail": "Reconnecting…"})
+
+    @app.post("/api/camera/webcam")
+    async def turn_webcam(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        """Turn the webcam on or off without quitting. Body: {"running": true|false}"""
+        running = bool((await request.json()).get("running", True))
+        orch = getattr(request.app.state, "orchestrator", None)
+        if orch is None:
+            return JSONResponse(status_code=503, content={"error": "The app is still starting."})
+        await orch.set_running(running)
+        return JSONResponse(content={"ok": True, "running": running})
 
     @app.post("/api/camera/visibility")
     async def toggle_visibility(
@@ -722,31 +780,7 @@ def create_app(
             return None
         return active.gopro_handle
 
-    # Load COHN credentials for direct HTTPS access (bypasses SDK transport)
-    _cohn_ip = ""
-    _cohn_user = ""
-    _cohn_password = ""
-    try:
-        from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore
-        _store = CohnCredentialStore()
-        # Try known serials, then scan the db
-        for _serial in ["7212", "0067212"]:
-            _creds = _store.load_credentials(_serial)
-            if _creds and _creds.password:
-                _cohn_ip = _creds.ip_address
-                _cohn_user = _creds.username
-                _cohn_password = _creds.password
-                log.info("CameraAPI loaded COHN credentials for serial %s: %s@%s", _serial, _cohn_user, _cohn_ip)
-                break
-    except Exception as e:
-        log.debug("COHN credential load failed: %s", e)
-
-    app.state.camera_api = CameraAPI(
-        get_gopro=_get_gopro_handle,
-        cohn_ip=_cohn_ip,
-        cohn_user=_cohn_user,
-        cohn_password=_cohn_password,
-    )
+    app.state.camera_api = CameraAPI(get_gopro=_get_gopro_handle)
 
     async def _camera_call(request: Request, method: str, **kwargs) -> JSONResponse:
         api: CameraAPI = request.app.state.camera_api
@@ -756,8 +790,8 @@ def create_app(
         except CameraNotConnected:
             return JSONResponse(status_code=503, content={"ok": False, "error": "Camera not connected"})
         except Exception as e:
-            log.error("Camera API error (%s): %s", method, e)
-            return JSONResponse(status_code=500, content={"ok": False, "error": str(e)})
+            log.error("Camera API error (%s): %r", method, e)
+            return JSONResponse(status_code=502, content={"ok": False, "error": CAMERA_FAILED})
 
     @app.post("/api/camera/shutter/start")
     async def start_recording(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
@@ -810,52 +844,44 @@ def create_app(
 
     @app.get("/api/media/thumbnail")
     async def media_thumbnail(request: Request, _auth: None = Depends(verify_token)):
-        """Proxy thumbnail from camera to avoid CORS issues."""
-        import httpx
+        """Pass on a thumbnail from the camera."""
         path = request.query_params.get("path", "")
         if not path:
             return JSONResponse(status_code=400, content={"error": "path required"})
         api: CameraAPI = request.app.state.camera_api
         try:
-            url = api.get_thumbnail_url(path)
-            auth = api._auth()
-            async with httpx.AsyncClient(verify=False, timeout=10.0, auth=auth) as client:
-                resp = await client.get(url)
-                if resp.status_code == 200:
-                    from fastapi.responses import Response
-                    return Response(content=resp.content, media_type="image/jpeg")
-                return JSONResponse(status_code=resp.status_code, content={"error": "Thumbnail not found"})
+            image = await api.get_thumbnail(path)
         except CameraNotConnected:
             return JSONResponse(status_code=503, content={"error": "Camera not connected"})
         except Exception as e:
-            return JSONResponse(status_code=500, content={"error": str(e)})
+            log.debug("Thumbnail failed: %r", e)
+            return JSONResponse(status_code=502, content={"error": CAMERA_FAILED})
+        if not image:
+            return JSONResponse(status_code=404, content={"error": "Thumbnail not found"})
+        return Response(content=image, media_type="image/jpeg")
 
     @app.get("/api/media/download")
     async def download_media(request: Request, _auth: None = Depends(verify_token)):
-        """Proxy media file download from camera."""
-        import httpx
+        """Pass on a media file from the camera."""
         path = request.query_params.get("path", "")
         if not path:
             return JSONResponse(status_code=400, content={"error": "path required"})
         api: CameraAPI = request.app.state.camera_api
         try:
-            url = api.get_download_url(path)
-            auth = api._auth()
-            async with httpx.AsyncClient(verify=False, timeout=300.0, auth=auth) as client:
-                resp = await client.get(url)
-                if resp.status_code == 200:
-                    filename = path.split("/")[-1] if "/" in path else path
-                    from fastapi.responses import Response
-                    return Response(
-                        content=resp.content,
-                        media_type="application/octet-stream",
-                        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-                    )
-                return JSONResponse(status_code=resp.status_code, content={"error": "File not found"})
+            status, headers, chunks = await api.stream_file(path)
         except CameraNotConnected:
             return JSONResponse(status_code=503, content={"error": "Camera not connected"})
         except Exception as e:
-            return JSONResponse(status_code=500, content={"error": str(e)})
+            log.debug("Download failed: %r", e)
+            return JSONResponse(status_code=502, content={"error": CAMERA_FAILED})
+        if status != 200:
+            await chunks.aclose()
+            return JSONResponse(status_code=404, content={"error": "File not found"})
+        filename = re.sub(r"[^A-Za-z0-9._-]", "_", path.rsplit("/", 1)[-1])
+        out = {"Content-Disposition": f'attachment; filename="{filename}"'}
+        if "content-length" in headers:
+            out["Content-Length"] = headers["content-length"]
+        return StreamingResponse(chunks, media_type="application/octet-stream", headers=out)
 
     @app.post("/api/camera/reboot")
     async def reboot_camera(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
@@ -869,14 +895,14 @@ def create_app(
     async def ble_wake(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
         """Wake camera from sleep via BLE connection."""
         try:
-            from gomaxwebcam.ble.scanner import BLEScanner
             from gomaxwebcam.ble.gatt_client import GoProBLEClient
+            from gomaxwebcam.ble.scanner import BLEScanner
 
             scanner = BLEScanner(scan_timeout=8.0)
             gopros = await scanner.scan_once(timeout=5.0)
             named = [g for g in gopros if "GoPro" in g.name]
             if not named:
-                return JSONResponse(content={"ok": False, "error": "No GoPro found via BLE. Camera may be fully powered off."})
+                return JSONResponse(content={"ok": False, "error": "No GoPro found via BLE. Camera may be fully powered off."})  # noqa: E501
 
             client = GoProBLEClient(address=named[0].address)
             if not await client.connect(timeout=15.0):
@@ -906,16 +932,17 @@ def create_app(
         If COHN IP from BLE is incomplete, falls back to mDNS discovery.
         """
         try:
-            from gomaxwebcam.ble.scanner import BLEScanner
-            from gomaxwebcam.ble.gatt_client import GoProBLEClient
             from gomaxwebcam.ble.cohn import COHNProvisioner
+            from gomaxwebcam.ble.gatt_client import GoProBLEClient
+            from gomaxwebcam.ble.scanner import BLEScanner
+            from gomaxwebcam.transport.cohn_persistence import StoredCOHNCredentials
 
             # Step 1: BLE scan
             scanner = BLEScanner(scan_timeout=5.0)
             gopros = await scanner.scan_once(timeout=5.0)
             named = [g for g in gopros if "GoPro" in g.name]
             if not named:
-                return JSONResponse(content={"ok": False, "error": "No GoPro found via Bluetooth. Make sure it's powered on."})
+                return JSONResponse(content={"ok": False, "error": "No GoPro found via Bluetooth. Make sure it's powered on."})  # noqa: E501
 
             target = named[0]
             log.info("BLE auto-connect: found %s @ %s", target.name, target.address)
@@ -923,7 +950,7 @@ def create_app(
             # Step 2: GATT connect (includes pairing)
             client = GoProBLEClient(address=target.address)
             if not await client.connect(timeout=20.0):
-                return JSONResponse(content={"ok": False, "error": "BLE connection failed. Try putting the camera in pairing mode (Preferences > Connections > Connect Device)."})
+                return JSONResponse(content={"ok": False, "error": "Bluetooth could not connect. On the camera, open Preferences > Connections > Connect Device and try again."})  # noqa: E501
 
             try:
                 # Step 3: Query COHN status
@@ -933,74 +960,32 @@ def create_app(
                 if not creds.password:
                     return JSONResponse(content={
                         "ok": False,
-                        "error": "Camera is not provisioned for COHN yet. Use the GoPro Quik app to set up COHN first, then try again. Or use Quick Connect with manual credentials.",
+                        "error": "This camera has not joined your Wi\u2011Fi yet. Use First time below.",
                     })
 
                 # Step 4: Validate/fix IP address
                 ip = creds.ip_address or ""
-                # BLE sometimes returns truncated IP — fall back to mDNS
+                # BLE sometimes returns a truncated address: ask the network
                 if not ip or ip.count(".") < 3 or ip.endswith("."):
-                    log.warning("BLE returned incomplete IP '%s', trying mDNS...", ip)
-                    try:
-                        from zeroconf import Zeroconf, ServiceBrowser
-                        import asyncio
-                        from gomaxwebcam.discovery import find_gopro_device
-                        # Quick mDNS scan
-                        import subprocess, json as _json
-                        result = subprocess.run(
-                            ["python", "-c",
-                             "import asyncio; from zeroconf import Zeroconf, ServiceBrowser; "
-                             "zc = Zeroconf(); "
-                             "import time; time.sleep(3); "
-                             "info = zc.get_service_info('_gopro-web._tcp.local.', "
-                             f"'C3531350067212._gopro-web._tcp.local.'); "
-                             "print(info.parsed_addresses()[0] if info else ''); zc.close()"],
-                            capture_output=True, text=True, timeout=10)
-                        mdns_ip = result.stdout.strip()
-                        if mdns_ip and mdns_ip.count(".") == 3:
-                            ip = mdns_ip
-                            log.info("mDNS found camera at %s", ip)
-                    except Exception as e:
-                        log.debug("mDNS fallback failed: %s", e)
+                    from gomaxwebcam.transport.cohn import find_gopro_on_network
+                    ip = await find_gopro_on_network(5.0) or ""
 
                 if not ip or ip.count(".") < 3:
                     return JSONResponse(content={
                         "ok": False,
-                        "error": "Could not determine camera IP. Try Quick Connect and enter the IP manually.",
+                        "error": "Could not find the camera on your network. Is it on the same Wi\u2011Fi as this PC?",
                     })
 
-                # Step 5: Verify HTTP connectivity
-                import httpx
-                try:
-                    async with httpx.AsyncClient(verify=False, timeout=5.0,
-                                                  auth=httpx.BasicAuth(creds.username, creds.password)) as hc:
-                        r = await hc.get(f"https://{ip}/gopro/camera/info")
-                        r.raise_for_status()
-                        cam_info = r.json()
-                        log.info("HTTP verified: %s at %s", cam_info.get("model_name", "GoPro"), ip)
-                except Exception as e:
-                    log.warning("HTTP verify failed: %s", e)
-                    return JSONResponse(content={
-                        "ok": False,
-                        "error": f"Camera found but HTTPS connection to {ip} failed. Make sure your PC and camera are on the same WiFi network.",
-                    })
-
-                # Step 6: Store and activate
-                api: CameraAPI = request.app.state.camera_api
-                api.set_cohn_credentials(ip, creds.username, creds.password)
-
-                try:
-                    from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore, StoredCOHNCredentials
-                    store = CohnCredentialStore()
-                    store.store_credentials(StoredCOHNCredentials(
-                        ip_address=ip,
-                        username=creds.username,
-                        password=creds.password,
-                        certificate=creds.certificate or "ble-auto",
-                        camera_serial=target.serial_suffix or "7212",
-                    ))
-                except Exception as e:
-                    log.warning("Failed to persist credentials: %s", e)
+                stored = StoredCOHNCredentials(
+                    ip_address=ip,
+                    username=creds.username,
+                    password=creds.password,
+                    certificate=creds.certificate or NO_CERTIFICATE,
+                    camera_serial=target.serial_suffix or "GoPro",
+                )
+                error, cam_info = await _verify_and_use(request, stored)
+                if error:
+                    return JSONResponse(content={"ok": False, "error": error})
 
                 return JSONResponse(content={
                     "ok": True,
@@ -1015,7 +1000,7 @@ def create_app(
 
         except Exception as e:
             log.error("BLE auto-connect failed: %s", e, exc_info=True)
-            return JSONResponse(content={"ok": False, "error": str(e)})
+            return JSONResponse(content={"ok": False, "error": "Could not connect over Bluetooth. Is Bluetooth on?"})
 
     @app.post("/api/cohn/credentials")
     async def set_cohn_credentials(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
@@ -1026,41 +1011,15 @@ def create_app(
         password = body.get("password", "")
         if not ip or not password:
             return JSONResponse(status_code=400, content={"error": "ip and password required"})
-        api: CameraAPI = request.app.state.camera_api
-        api.set_cohn_credentials(ip, user, password)
-        # Store for persistence
-        try:
-            from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore, StoredCOHNCredentials
-            store = CohnCredentialStore()
-            serial = body.get("serial", "7212")
-            store.store_credentials(StoredCOHNCredentials(
-                ip_address=ip, username=user, password=password,
-                certificate=body.get("certificate", "placeholder"),
-                camera_serial=serial,
-            ))
-        except Exception as e:
-            log.warning("Failed to persist COHN credentials: %s", e)
-        return JSONResponse(content={"ok": True, "ip": ip})
-
-    @app.post("/api/camera/webcam/start")
-    async def webcam_start(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
-        return await _camera_call(request, "webcam_start")
-
-    @app.post("/api/camera/webcam/stop")
-    async def webcam_stop(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
-        return await _camera_call(request, "webcam_stop")
-
-    @app.get("/api/camera/webcam/status")
-    async def webcam_status(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
-        return await _camera_call(request, "webcam_status")
-
-    @app.post("/api/camera/preview/start")
-    async def preview_start(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
-        return await _camera_call(request, "preview_start")
-
-    @app.post("/api/camera/preview/stop")
-    async def preview_stop(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
-        return await _camera_call(request, "preview_stop")
+        from gomaxwebcam.transport.cohn_persistence import StoredCOHNCredentials
+        error, info = await _verify_and_use(request, StoredCOHNCredentials(
+            ip_address=ip, username=user, password=password,
+            certificate=body.get("certificate") or NO_CERTIFICATE,
+            camera_serial=str(body.get("serial") or "") or "GoPro",
+        ))
+        if error:
+            return JSONResponse(status_code=502, content={"ok": False, "error": error})
+        return JSONResponse(content={"ok": True, "ip": ip, "model": info.get("model_name", "GoPro")})
 
     # -- Live preview snapshot (the actual virtual-camera output) --
 
@@ -1073,8 +1032,6 @@ def create_app(
         the real feed rather than a separate GoPro preview stream. Returns 503
         when no frame is available yet (pipeline not streaming).
         """
-        from fastapi.responses import Response
-
         orch = getattr(request.app.state, "orchestrator", None)
         pipeline = getattr(orch, "pipeline", None) if orch else None
         sink = getattr(pipeline, "vcam_sink", None) if pipeline else None
@@ -1104,6 +1061,98 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    # -- Guided camera test --
+
+    def _camera_test(request: Request) -> Any:
+        return getattr(request.app.state, "camera_test", None)
+
+    @app.get("/api/test")
+    async def camera_test_state(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        from gomaxwebcam.camera_test import MODELS
+        test = _camera_test(request)
+        return JSONResponse(content={
+            "models": MODELS, "test": test.state() if test is not None else None,
+        })
+
+    @app.post("/api/test/start")
+    async def camera_test_start(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        from gomaxwebcam.camera_test import CameraTest
+        orch = getattr(request.app.state, "orchestrator", None)
+        if orch is None:
+            return JSONResponse(status_code=503, content={"error": "The app is still starting."})
+        test = _camera_test(request)
+        if test is not None:
+            await test.cancel()
+        test = request.app.state.camera_test = CameraTest(orch)
+        test.start()
+        return JSONResponse(content={"ok": True, "test": test.state()})
+
+    @app.post("/api/test/{action}")
+    async def camera_test_action(
+        action: str, request: Request, _auth: None = Depends(verify_token),
+    ) -> JSONResponse:
+        """skip the current step, cancel the run, or build the report."""
+        from gomaxwebcam import camera_report
+        test = _camera_test(request)
+        if test is None:
+            return JSONResponse(status_code=409, content={"error": "Start the test first."})
+        if action == "skip":
+            test.skip_step()
+        elif action == "cancel":
+            await test.cancel()
+            request.app.state.camera_test = None
+        elif action == "report":
+            body = await request.json()
+            if isinstance(body.get("model"), str) and body["model"].strip():
+                test.set_model(body["model"])
+            report = test.report(body.get("answers"))
+            return JSONResponse(content={
+                "address": camera_report.ADDRESS,
+                "subject": camera_report.subject(report),
+                "text": camera_report.as_text(report),
+                "mailto": camera_report.mailto(report),
+                "file_name": camera_report.file_name(report),
+                "report": report,
+            })
+        else:
+            return JSONResponse(status_code=404, content={"error": "Unknown action"})
+        return JSONResponse(content={"ok": True})
+
+    # -- Virtual camera, updates, quitting --
+
+    @app.get("/api/driver")
+    async def driver_status(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        """Whether other apps can see our camera, and whether we can fix it if not."""
+        from gomaxwebcam import driver
+        return JSONResponse(content={
+            "can_install": driver.can_install(),
+            "available": request.app.state.tracker.current.output_available,
+            "device": request.app.state.tracker.current.output_device,
+        })
+
+    @app.post("/api/driver/install")
+    async def install_driver(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        """Install the bundled virtual camera. Windows asks the user first."""
+        from gomaxwebcam import driver
+        error = await asyncio.to_thread(driver.install)
+        if error:
+            return JSONResponse(status_code=500, content={"ok": False, "error": error})
+        return JSONResponse(content={"ok": True})
+
+    @app.get("/api/update")
+    async def check_update(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        """Look for a newer release. Only runs when the user asks."""
+        from gomaxwebcam.update_checker import fetch_latest_release
+        return JSONResponse(content=await fetch_latest_release())
+
+    @app.post("/api/quit")
+    async def quit_app(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        request_quit = getattr(request.app.state, "request_quit", None)
+        if request_quit is None:
+            return JSONResponse(status_code=503, content={"error": "Not available"})
+        request_quit()
+        return JSONResponse(content={"ok": True})
+
     # -- Health (no auth required) --
 
     @app.get("/health")
@@ -1121,6 +1170,40 @@ def create_app(
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     return app
+
+
+async def _verify_and_use(request: Request, creds) -> tuple[str, dict]:
+    """Check Wi-Fi credentials against the camera, then save and use them.
+
+    Returns (error message or "", camera info).
+    """
+    from gomaxwebcam.transport.camera_http import CameraHttpClient, CameraHttpError
+    from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore
+
+    host, _, port = creds.ip_address.partition(":")
+    try:
+        client = CameraHttpClient(
+            host, int(port) if port else 443, https=True, username=creds.username,
+            password=creds.password, certificate=creds.certificate,
+        )
+        try:
+            await client.open()
+            info = client.info
+        finally:
+            await client.close()
+    except CameraHttpError as exc:
+        hint = "" if exc.credentials else " Check that the PC and the camera are on the same Wi-Fi network."
+        return f"{exc}{hint}", {}
+    except ValueError:
+        return "That address or certificate is not valid.", {}
+
+    if creds.camera_serial == "GoPro" and info.get("serial_number"):
+        creds.camera_serial = str(info["serial_number"])[-4:]
+    CohnCredentialStore().store_credentials(creds)
+    orch = getattr(request.app.state, "orchestrator", None)
+    if orch is not None:
+        orch.use_cohn_credentials(creds)
+    return "", info
 
 
 def format_sse_event(event: str, data: str) -> str:
@@ -1158,8 +1241,7 @@ def _load_config(request: Request):
 
 def _status_to_dict(status: CameraStatus) -> dict:
     """Convert CameraStatus to a JSON-serializable dict."""
-    from dataclasses import asdict
-    return asdict(status)
+    return status.to_dict()
 
 
 def _encode_frame_jpeg(frame, quality: int = 70) -> Optional[bytes]:
@@ -1175,9 +1257,13 @@ def _encode_frame_jpeg(frame, quality: int = 70) -> Optional[bytes]:
     except Exception:
         return None
 
+    # The dashboard shows it at half size at most
+    if frame.shape[1] >= 1280:
+        frame = frame[::2, ::2]
+
     # BGR24 → RGB by reversing the last axis; .copy() makes it contiguous.
     rgb = frame[:, :, ::-1].copy()
-    img = Image.fromarray(rgb, mode="RGB")
+    img = Image.fromarray(rgb)
     import io
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=quality)

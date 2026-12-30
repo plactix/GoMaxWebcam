@@ -17,13 +17,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, field
-from typing import Callable, Optional
+from dataclasses import dataclass
+from typing import Callable
 
 from gomaxwebcam.ble.uuids import (
-    GOPRO_SERVICE_UUID,
-    GOPRO_NAME_PREFIXES,
     GOPRO_MANUFACTURER_ID,
+    GOPRO_NAME_PREFIXES,
+    GOPRO_SERVICE_UUID,
 )
 
 log = logging.getLogger("gomaxwebcam.ble.scanner")

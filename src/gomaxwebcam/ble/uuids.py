@@ -76,10 +76,10 @@ FEATURE_ID_QUERY = 0xF5   # Write to Query characteristic (b5f90076)
 # ---------------------------------------------------------------------------
 
 COHN_CREATE_CERT = 0x67       # RequestCreateCOHNCert → Command char
-COHN_CLEAR_CERT = 0x68        # RequestClearCOHNCert → Command char
-COHN_GET_CERT = 0x69          # RequestCOHNCert → Command char
+COHN_CLEAR_CERT = 0x66        # RequestClearCOHNCert → Command char
+COHN_GET_CERT = 0x6E          # RequestCOHNCert → Query char
 COHN_GET_STATUS = 0x6F        # RequestGetCOHNStatus → Query char
-COHN_SET_SETTING = 0x70       # RequestCOHNSetting → Command char
+COHN_SET_SETTING = 0x65       # RequestCOHNSetting → Command char
 
 # Response action IDs (in notification responses)
 COHN_GET_STATUS_RESPONSE = 0xEF

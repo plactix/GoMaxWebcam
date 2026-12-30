@@ -37,9 +37,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 log = logging.getLogger("gomaxwebcam.transport.cohn_orchestrator")
 
@@ -403,14 +403,8 @@ class COHNOrchestrator:
 
     def _get_cohn_db_path(self):
         """Get the path to the COHN credential database."""
-        from pathlib import Path
-        try:
-            import platformdirs
-            config_dir = Path(platformdirs.user_config_dir("GoMaxWebcam-v2"))
-            config_dir.mkdir(parents=True, exist_ok=True)
-            return config_dir / "cohn_db.json"
-        except ImportError:
-            return Path("cohn_db.json")
+        from gomaxwebcam.transport.cohn_persistence import get_default_db_path
+        return get_default_db_path()
 
     # ------------------------------------------------------------------
     # Phase 4: COHN Transport Connect

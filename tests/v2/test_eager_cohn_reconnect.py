@@ -180,10 +180,9 @@ class TestCredentialLookup:
             # Let the background task run
             await asyncio.sleep(0.05)
 
-        mock_cohn_transport._inject_credentials.assert_called_once_with(
-            creds.username, creds.password,
+        mock_cohn_transport.set_credentials.assert_called_once_with(
+            creds.ip_address, creds.username, creds.password, creds.certificate,
         )
-        mock_cohn_transport._inject_camera_ip.assert_called_once_with(creds.ip_address)
 
         await orch.stop()
 

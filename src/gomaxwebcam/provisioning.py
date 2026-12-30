@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -42,6 +42,9 @@ except ImportError:  # pragma: no cover – returns not installed
     def _is_successful(result: Any) -> bool:  # type: ignore[misc]
         """Fallback when returns library is not installed."""
         return not isinstance(result, Exception)
+
+from gomaxwebcam.paths import config_dir
+from gomaxwebcam.privacy import remember_secret
 
 log = logging.getLogger("gomaxwebcam.provisioning")
 
@@ -130,7 +133,6 @@ ProgressCallback = Callable[[ProvisionProgress], None]
 # Default paths
 # ---------------------------------------------------------------------------
 
-_DEFAULT_COHN_DB = Path("cohn_db.json")
 
 
 # ---------------------------------------------------------------------------
@@ -170,9 +172,9 @@ class BLEProvisioningService:
 
     def __init__(
         self,
-        cohn_db_path: Path = _DEFAULT_COHN_DB,
+        cohn_db_path: Optional[Path] = None,
     ) -> None:
-        self._cohn_db_path = cohn_db_path
+        self._cohn_db_path = cohn_db_path or config_dir() / "cohn_db.json"
         self._gopro: Any = None  # WirelessGoPro instance during provisioning
         self._cancelled = False
 
@@ -348,8 +350,8 @@ class BLEProvisioningService:
             COHNCredentials if found, None otherwise.
         """
         try:
-            from tinydb import TinyDB
             from open_gopro.database.cohn_db import CohnDb
+            from tinydb import TinyDB
 
             db = TinyDB(str(self._cohn_db_path), indent=4)
             cohn_db = CohnDb(db)
@@ -404,7 +406,7 @@ class BLEProvisioningService:
             notify(ProvisionProgress(
                 phase=ProvisionPhase.BLE_CONNECTING,
                 progress_pct=15,
-                message=f"Connecting to GoPro via Bluetooth"
+                message="Connecting to GoPro via Bluetooth"
                         + (f" (target: {target})..." if target else "..."),
                 camera_serial=target or "",
             ))
@@ -497,12 +499,10 @@ class BLEProvisioningService:
         """
         try:
             controller = gopro._ble._controller  # BleakWrapperController
-            original_scan = controller.scan
 
             async def patched_scan(token, timeout=5, service_uuids=None):
                 """Scan with address fallback for Windows name-missing issue."""
-                import re
-                from bleak import BleakScanner, BleakClient
+                from bleak import BleakScanner
                 from bleak.backends.device import BLEDevice as BleakDevice
                 from bleak.backends.scanner import AdvertisementData
 
@@ -587,13 +587,15 @@ class BLEProvisioningService:
             await asyncio.sleep(2)
 
             # Connect camera to the specified WiFi network
-            log.info("Connecting camera to WiFi '%s'...", ssid)
+            remember_secret(ssid)
+            remember_secret(password)
+            log.info("Connecting camera to Wi-Fi...")
             connect_result = await gopro.ble_command.request_wifi_connect_new(
                 ssid=ssid, password=password,
             )
 
             if connect_result.ok:
-                log.info("Camera connected to WiFi '%s'", ssid)
+                log.info("Camera connected to Wi-Fi")
                 return True
             else:
                 log.warning(

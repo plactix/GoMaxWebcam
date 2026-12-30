@@ -41,11 +41,11 @@ from typing import Any, ClassVar, NamedTuple, Optional
 
 import keyring
 import tomli_w
-from platformdirs import user_config_dir
+
+from gomaxwebcam.paths import config_dir as default_config_dir
 
 log = logging.getLogger("gomaxwebcam.config")
 
-_APP_NAME = "GoMaxWebcam-v2"
 _CONFIG_FILENAME = "config.toml"
 _CA_CERT_FILENAME = "cohn_root_ca.pem"
 
@@ -194,7 +194,7 @@ class AdvancedSection:
     backoff_base_seconds: int = 2
 
     # Maximum back-off cap (seconds) — retries never wait longer than this.
-    backoff_cap_seconds: int = 60
+    backoff_cap_seconds: int = 15
 
     # How often to run the transport health-check loop (seconds).
     health_check_interval: float = 5.0
@@ -240,7 +240,7 @@ model         = "" # Camera model string, e.g. "HERO13 Black"
 # Priority order to try when connecting.
 # Valid values (lowercase): "usb", "cohn", "wifi_ap"
 # USB is fastest and most reliable when the camera is plugged in.
-priority = ["usb", "cohn", "wifi_ap"]
+priority = ["usb", "cohn"]
 
 # BLE power mode used for waking the camera and provisioning COHN.
 # "always_on"     — adapter stays active, instant reconnect (recommended)
@@ -299,7 +299,7 @@ max_consecutive_failures = 3
 # Reconnect back-off: first retry waits backoff_base_seconds, each subsequent
 # retry doubles up to backoff_cap_seconds.
 backoff_base_seconds = 2
-backoff_cap_seconds  = 60
+backoff_cap_seconds  = 15
 
 # Health-check loop interval (seconds).
 health_check_interval = 5.0
@@ -339,9 +339,7 @@ class Config:
     """
 
     def __init__(self, config_dir: Optional[Path] = None) -> None:
-        self._config_dir = Path(config_dir) if config_dir else Path(
-            user_config_dir(_APP_NAME)
-        )
+        self._config_dir = Path(config_dir) if config_dir else default_config_dir()
         self._config_path = self._config_dir / _CONFIG_FILENAME
 
         # Sections
@@ -449,8 +447,8 @@ class Config:
         issues: list[ConfigValidationIssue] = []
 
         # --- [transport] ---
-        _VALID_TRANSPORTS = {"usb", "cohn", "wifi_ap"}
-        _VALID_BLE_WAKE_MODES = {"always_on", "battery_saver"}
+        valid_transports = {"usb", "cohn", "wifi_ap"}
+        valid_ble_wake_modes = {"always_on", "battery_saver"}
 
         if not self.transport.priority:
             issues.append(ConfigValidationIssue(
@@ -459,7 +457,7 @@ class Config:
                 hint='Set transport.priority to at least ["usb"] in config.toml.',
             ))
         else:
-            unknown = [t for t in self.transport.priority if t not in _VALID_TRANSPORTS]
+            unknown = [t for t in self.transport.priority if t not in valid_transports]
             if unknown:
                 issues.append(ConfigValidationIssue(
                     field="transport.priority",
@@ -467,7 +465,7 @@ class Config:
                     hint='Valid methods are "usb", "cohn", and "wifi_ap".',
                 ))
 
-        if self.transport.ble_wake_mode not in _VALID_BLE_WAKE_MODES:
+        if self.transport.ble_wake_mode not in valid_ble_wake_modes:
             issues.append(ConfigValidationIssue(
                 field="transport.ble_wake_mode",
                 message=f'BLE wake mode "{self.transport.ble_wake_mode}" is not recognised.',
@@ -475,17 +473,17 @@ class Config:
             ))
 
         # --- [video] ---
-        _VALID_RESOLUTIONS = {"480p", "720p", "1080p"}
-        _VALID_FOVS = {"wide", "linear", "narrow", "superview"}
+        valid_resolutions = {"480p", "720p", "1080p"}
+        valid_fovs = {"wide", "linear", "narrow", "superview"}
 
-        if self.video.resolution not in _VALID_RESOLUTIONS:
+        if self.video.resolution not in valid_resolutions:
             issues.append(ConfigValidationIssue(
                 field="video.resolution",
                 message=f'Resolution "{self.video.resolution}" is not supported.',
                 hint='Valid options are "480p", "720p", or "1080p".',
             ))
 
-        if self.video.fov not in _VALID_FOVS:
+        if self.video.fov not in valid_fovs:
             issues.append(ConfigValidationIssue(
                 field="video.fov",
                 message=f'Field of view "{self.video.fov}" is not recognised.',
@@ -534,7 +532,7 @@ class Config:
             issues.append(ConfigValidationIssue(
                 field="advanced.backoff_cap_seconds",
                 message="Reconnect back-off cap must be greater than zero.",
-                hint="The default of 60 seconds is recommended.",
+                hint="The default of 15 seconds is recommended.",
             ))
 
         # Cross-field: base must be <= cap
@@ -689,47 +687,47 @@ class Config:
         # --- [transport] ---
         if section == "transport":
             if name == "ble_wake_mode":
-                _VALID_BLE_WAKE_MODES = {"always_on", "battery_saver"}
-                if value not in _VALID_BLE_WAKE_MODES:
+                valid_ble_wake_modes = {"always_on", "battery_saver"}
+                if value not in valid_ble_wake_modes:
                     log.warning(
                         "[transport].ble_wake_mode=%r is not valid "
                         "(valid: %s); using default 'always_on'",
-                        value, sorted(_VALID_BLE_WAKE_MODES),
+                        value, sorted(valid_ble_wake_modes),
                     )
                     return "always_on"
             if name == "priority":
-                _VALID_TRANSPORTS = {"usb", "cohn", "wifi_ap"}
+                valid_transports = {"usb", "cohn", "wifi_ap"}
                 if not isinstance(value, list):
                     raise TypeError(f"priority must be a list, got {type(value).__name__}")
                 cleaned = [str(v).lower().strip() for v in value]
-                valid = [t for t in cleaned if t in _VALID_TRANSPORTS]
-                invalid = [t for t in cleaned if t not in _VALID_TRANSPORTS]
+                valid = [t for t in cleaned if t in valid_transports]
+                invalid = [t for t in cleaned if t not in valid_transports]
                 if invalid:
                     log.warning(
                         "[transport].priority contains unknown entries %r "
                         "(valid: %s) — they will be ignored",
-                        invalid, sorted(_VALID_TRANSPORTS),
+                        invalid, sorted(valid_transports),
                     )
                 return valid or list(default)
 
         # --- [video] ---
         if section == "video":
             if name == "resolution":
-                _VALID_RESOLUTIONS = {"480p", "720p", "1080p"}
-                if value not in _VALID_RESOLUTIONS:
+                valid_resolutions = {"480p", "720p", "1080p"}
+                if value not in valid_resolutions:
                     log.warning(
                         "[video].resolution=%r is not valid "
                         "(valid: %s); using default '1080p'",
-                        value, sorted(_VALID_RESOLUTIONS),
+                        value, sorted(valid_resolutions),
                     )
                     return "1080p"
             if name == "fov":
-                _VALID_FOVS = {"wide", "linear", "narrow", "superview"}
-                if value not in _VALID_FOVS:
+                valid_fovs = {"wide", "linear", "narrow", "superview"}
+                if value not in valid_fovs:
                     log.warning(
                         "[video].fov=%r is not valid "
                         "(valid: %s); using default 'wide'",
-                        value, sorted(_VALID_FOVS),
+                        value, sorted(valid_fovs),
                     )
                     return "wide"
 

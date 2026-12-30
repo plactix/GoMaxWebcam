@@ -5,8 +5,7 @@ This module converts technical internal state strings (like "AUTH_FAILED",
 "FREEZE_FRAME", "DISCONNECTED") into plain-English labels and actionable hints
 that non-technical users can understand.
 
-The same translations are mirrored in the frontend JavaScript (_computeStateInfo)
-for resilience. When the backend provides labels, they take priority in the UI.
+The dashboard and the tray icon show these texts as they are.
 
 Exported functions:
     compute_status_info()   — primary state → label/hint translation
@@ -15,6 +14,11 @@ Exported functions:
 """
 
 from __future__ import annotations
+
+import re
+
+#: Signs that an error text came from code rather than being written for users
+_TECHNICAL = re.compile(r"errno|winerror|error|exception|traceback|http|0x|[\[\]{}<>_=]", re.I)
 
 
 # ---------------------------------------------------------------------------
@@ -26,6 +30,16 @@ def compute_status_info(
     pipeline_state: str,
     last_error: str = "",
     is_frozen: bool = False,
+    *,
+    camera_present: bool | None = None,
+    searching: bool = False,
+    off: bool = False,
+    paused: bool = False,
+    hidden: bool = False,
+    has_video: bool = True,
+    no_video: bool = False,
+    output_available: bool | None = None,
+    output_device: str = "",
 ) -> dict:
     """Compute human-readable label and hint from raw backend states.
 
@@ -37,6 +51,14 @@ def compute_status_info(
         pipeline_state:   Raw pipeline state name (e.g. "STOPPED", "STREAMING").
         last_error:       Optional raw error message from the backend.
         is_frozen:        True when the pipeline is showing a freeze-frame.
+        camera_present:   Whether a GoPro is plugged in (None = unknown).
+        searching:        True while the app keeps retrying by itself.
+        off:              The user turned the webcam off.
+        paused, hidden:   The user paused or blanked the picture.
+        has_video:        False until the stream has delivered a frame.
+        no_video:         True when frames have been missing for a while.
+        output_available: Whether a virtual camera is open (None = unknown).
+        output_device:    Name of the virtual camera in other apps.
 
     Returns:
         dict with three keys:
@@ -48,6 +70,28 @@ def compute_status_info(
     """
     conn = (connection_state or "").upper().strip()
     pipe = (pipeline_state or "").upper().strip()
+
+    if off:
+        return _r(
+            "Webcam is off",
+            "The camera is free to cool down and charge. Turn it on when you need it.",
+            "paused",
+        )
+
+    # ── Not connected, but the app keeps trying ─────────────────────────────
+    if searching and conn not in ("STREAMING", "CONNECTED"):
+        if camera_present:
+            return _r(
+                "GoPro found, connecting\u2026",
+                friendly_error(last_error) if last_error else
+                "This takes a few seconds after the camera is switched on.",
+                "connecting",
+            )
+        return _r(
+            "Plug in your GoPro",
+            "Turn the camera on and connect it with a USB cable. It connects by itself.",
+            "paused",
+        )
 
     # ── No camera / idle ────────────────────────────────────────────────────
     if not conn or conn in ("DISCONNECTED", "NONE", ""):
@@ -100,14 +144,14 @@ def compute_status_info(
         return _r(
             "Authentication failed",
             "Your camera rejected the credentials. "
-            "Re-run the Setup wizard to fix this.",
+            "Open Wi\u2011Fi setup and set the camera up again.",
             "error",
         )
 
     if conn == "NO_CREDENTIALS":
         return _r(
             "Camera credentials not found",
-            "Go to the Setup page and run the COHN Setup Wizard to configure your camera.",
+            "Open Wi\u2011Fi setup to connect your camera again, or use a USB cable.",
             "error",
         )
 
@@ -130,6 +174,27 @@ def compute_status_info(
 
     # ── Connected / streaming ───────────────────────────────────────────────
     if conn in ("STREAMING", "CONNECTED"):
+        if hidden:
+            return _r(
+                "Picture hidden",
+                "Other apps see a black picture. Choose Show picture to go live again.",
+                "paused",
+            )
+        if paused:
+            return _r(
+                "Picture paused",
+                "Other apps see a still picture. Choose Resume to go live again.",
+                "paused",
+            )
+        if no_video:
+            return _r(
+                "Connected, but no picture",
+                friendly_error(last_error) if last_error else
+                "Windows Firewall may be blocking the video. If Windows asks about "
+                "GoMaxWebcam, choose Allow. Retrying automatically.",
+                "error",
+            )
+
         # Freeze-frame: pipeline is holding last frame during transport switch
         if is_frozen or pipe == "FREEZE_FRAME":
             return _r(
@@ -137,6 +202,23 @@ def compute_status_info(
                 "Brief pause while the app switches to the best available connection. "
                 "This takes only a few seconds.",
                 "freeze_frame",
+            )
+
+        if pipe == "STREAMING" and not has_video:
+            return _r("Starting video\u2026", "Waiting for the first picture.", "connecting")
+
+        if pipe == "STREAMING" and output_available is False:
+            return _r(
+                "Live preview only",
+                "Install the virtual camera to use this picture in Zoom, Teams and other apps.",
+                "streaming",
+            )
+
+        if pipe == "STREAMING" and output_device:
+            return _r(
+                "Live \u2014 Streaming",
+                f"In Zoom, Teams or OBS, choose \u201c{output_device}\u201d as the camera.",
+                "streaming",
             )
 
         if pipe == "STREAMING":
@@ -201,6 +283,10 @@ def friendly_error(raw_error: str) -> str:
             "then press \u00ABR\u00BB to reconnect."
         )
 
+    # Messages written for users pass through unchanged
+    if raw_error.endswith(".") and not _TECHNICAL.search(raw_error):
+        return raw_error
+
     err = raw_error.lower()
 
     # Network / connectivity
@@ -221,10 +307,10 @@ def friendly_error(raw_error: str) -> str:
 
     # Auth / credential errors
     if any(k in err for k in ("401", "unauthorized", "credentials", "password")):
-        return "Authentication failed \u2014 re-run the Setup wizard to refresh credentials."
+        return "Authentication failed \u2014 open Wi\u2011Fi setup and set the camera up again."
 
     if "403" in err or "forbidden" in err:
-        return "Access denied \u2014 check your camera credentials in the Setup page."
+        return "Access denied \u2014 open Wi\u2011Fi setup and set the camera up again."
 
     # Hardware / OS errors
     if any(k in err for k in ("no such device", "device not found", "errno 19")):

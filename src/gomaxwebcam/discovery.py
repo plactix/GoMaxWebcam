@@ -27,7 +27,7 @@ import logging
 import re
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Optional
 
@@ -62,6 +62,7 @@ GOPRO_API_PORT = 8080
 
 class DiscoveryMethod(Enum):
     """Identifies which method found the camera."""
+    CFGMGR = auto()
     WMI = auto()
     PNPUTIL = auto()
     SERIAL_COMPUTED = auto()
@@ -119,7 +120,7 @@ def compute_ip_from_serial(serial: str) -> Optional[str]:
     Open GoPro spec: the USB IP is 172.2X.1YZ.51 where XYZ are the
     last three digits of the serial number.
 
-    Example: serial "C3531350067212" → last 3 digits "212"
+    Example: serial "C0000000000212" → last 3 digits "212"
              → 172.22.112.51
 
     Args:
@@ -135,6 +136,24 @@ def compute_ip_from_serial(serial: str) -> Optional[str]:
         return None
     x, y, z = last3[0], last3[1], last3[2]
     return f"172.2{x}.1{y}{z}.51"
+
+
+def camera_ip_from_network() -> Optional[str]:
+    """Address of a GoPro whose USB network link is up, or None.
+
+    The camera gives this PC an address of its own network, 172.2x.1yz.5n, and
+    always uses .51 itself. Works on every system without a USB driver tool.
+    """
+    import socket
+
+    import psutil
+    for addresses in psutil.net_if_addrs().values():
+        for address in addresses:
+            if address.family == socket.AF_INET:
+                match = re.fullmatch(r"(172\.2\d\.1\d\d)\.5\d", address.address)
+                if match:
+                    return f"{match[1]}.51"
+    return None
 
 
 def compute_serial_suffix(serial: str) -> Optional[str]:
@@ -161,7 +180,7 @@ def compute_serial_suffix(serial: str) -> Optional[str]:
 def parse_vid_pid(device_id: str) -> tuple[int, int]:
     """Extract vendor ID and product ID from a USB device ID string.
 
-    Device IDs look like: USB\\VID_2672&PID_0059\\C3531350067212
+    Device IDs look like: USB\\VID_2672&PID_0059\\C0000000000212
 
     Returns:
         (vendor_id, product_id) as integers, or (0, 0) on failure.
@@ -177,7 +196,7 @@ def extract_serial_from_device_id(device_id: str) -> Optional[str]:
     """Extract serial number from a USB DeviceID string.
 
     The USB composite device entry has the format:
-        USB\\VID_2672&PID_0059\\C3531350067212
+        USB\\VID_2672&PID_0059\\C0000000000212
 
     The serial is the last segment, but only on entries that do NOT
     contain '&MI_' (which indicates a child interface, not the
@@ -349,14 +368,78 @@ def _enumerate_via_pnputil_sync() -> list[GoProDeviceInfo]:
 
 
 # ---------------------------------------------------------------------------
+# Fast presence check (Windows Configuration Manager)
+# ---------------------------------------------------------------------------
+
+_CM_GETIDLIST_FILTER_ENUMERATOR = 0x00000001
+_CM_GETIDLIST_FILTER_PRESENT = 0x00000100
+
+
+def _enumerate_via_cfgmgr_sync() -> Optional[list[GoProDeviceInfo]]:
+    """Ask Windows which USB devices are plugged in right now.
+
+    Takes about a millisecond, against a second or more of PowerShell for the
+    WMI query, so it can be polled while waiting for a camera.
+
+    Returns:
+        The GoPro devices present (possibly none), or None when the answer is
+        unknown and a slower method should be tried.
+    """
+    if sys.platform != "win32":
+        return None
+
+    import ctypes
+
+    try:
+        cfgmgr = ctypes.WinDLL("cfgmgr32")
+        flags = _CM_GETIDLIST_FILTER_ENUMERATOR | _CM_GETIDLIST_FILTER_PRESENT
+        size = ctypes.c_ulong(0)
+        if cfgmgr.CM_Get_Device_ID_List_SizeW(ctypes.byref(size), "USB", flags) != 0:
+            return None
+        buffer = ctypes.create_unicode_buffer(size.value + 1)
+        if cfgmgr.CM_Get_Device_ID_ListW("USB", buffer, size.value, flags) != 0:
+            return None
+    except (OSError, AttributeError) as e:
+        log.debug("Configuration Manager enumeration failed: %s", e)
+        return None
+
+    ids = [d for d in buffer[:size.value].split("\0") if d]
+    devices = _devices_from_ids(ids)
+    if not devices and any(parse_vid_pid(d)[0] in GOPRO_VENDOR_IDS for d in ids):
+        return None  # A GoPro is there but its ID has no serial; ask WMI instead
+    return devices
+
+
+def _devices_from_ids(device_ids: list[str]) -> list[GoProDeviceInfo]:
+    """Build device entries for the GoPros among a list of USB device IDs."""
+    devices: list[GoProDeviceInfo] = []
+    for device_id in device_ids:
+        vid, pid = parse_vid_pid(device_id)
+        serial = extract_serial_from_device_id(device_id)
+        if vid not in GOPRO_VENDOR_IDS or serial is None:
+            continue
+        devices.append(GoProDeviceInfo(
+            vendor_id=vid,
+            product_id=pid,
+            description="GoPro",
+            serial_number=serial,
+            serial_suffix=compute_serial_suffix(serial),
+            camera_ip=compute_ip_from_serial(serial),
+            discovery_method=DiscoveryMethod.CFGMGR,
+        ))
+    return devices
+
+
+# ---------------------------------------------------------------------------
 # Async public API
 # ---------------------------------------------------------------------------
+
 
 async def enumerate_usb_gopro_devices() -> list[GoProDeviceInfo]:
     """Enumerate USB-connected GoPro cameras asynchronously.
 
-    Tries WMI first, then falls back to pnputil. Both are run via
-    asyncio.to_thread() to avoid blocking the event loop.
+    Asks the Configuration Manager first, then falls back to WMI and
+    pnputil. All are run via asyncio.to_thread() to avoid blocking the event loop.
 
     On non-Windows platforms, returns empty (open-gopro SDK handles
     mDNS discovery directly).
@@ -367,6 +450,10 @@ async def enumerate_usb_gopro_devices() -> list[GoProDeviceInfo]:
     if sys.platform != "win32":
         log.debug("USB enumeration skipped (non-Windows platform)")
         return []
+
+    present = await asyncio.to_thread(_enumerate_via_cfgmgr_sync)
+    if present is not None:
+        return present
 
     # Try WMI first
     try:
@@ -425,6 +512,10 @@ def enumerate_usb_gopro_devices_sync() -> list[GoProDeviceInfo]:
     """
     if sys.platform != "win32":
         return []
+
+    present = _enumerate_via_cfgmgr_sync()
+    if present is not None:
+        return present
 
     try:
         devices = _enumerate_via_wmi_sync()

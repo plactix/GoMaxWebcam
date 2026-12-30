@@ -331,12 +331,12 @@ class TestCOHNTransportStream:
         connected_transport._inject_gopro(gopro)
 
         # Patch the timeout to be short for testing
-        with patch("gomaxwebcam.transport.cohn.WEBCAM_STATUS_POLL_MAX_S", 0.5), \
-             patch("gomaxwebcam.transport.cohn.WEBCAM_STATUS_POLL_INTERVAL_S", 0.1):
+        with patch("gomaxwebcam.transport.http_transport.WEBCAM_STATUS_POLL_MAX_S", 0.5), \
+             patch("gomaxwebcam.transport.http_transport.WEBCAM_STATUS_POLL_INTERVAL_S", 0.1):
             info = await connected_transport.start_stream()
 
         assert info is None
-        assert connected_transport.stats.last_error == "Webcam status timeout"
+        assert connected_transport.stats.last_error == "The camera did not start sending video in time."
 
     @pytest.mark.anyio
     async def test_stop_stream(self, connected_transport, mock_gopro):

@@ -31,14 +31,12 @@ from typing import Any, Callable, Optional
 
 from gomaxwebcam.events import (
     EventBus,
-    EventType,
-    Event,
-    transport_event,
     connection_event,
     error_event,
+    transport_event,
     usb_redetected_event,
 )
-from gomaxwebcam.transport.base import Transport, TransportState, StreamInfo
+from gomaxwebcam.transport.base import Transport
 
 log = logging.getLogger("gomaxwebcam.transport_manager")
 
@@ -49,11 +47,22 @@ FAILOVER_STREAM_TIMEOUT_S = 20.0
 
 # Backoff for recovery retries when all transports exhausted
 RECOVERY_BACKOFF_BASE_S = 2.0
-RECOVERY_BACKOFF_CAP_S = 60.0
+RECOVERY_BACKOFF_CAP_S = 15.0
+
+# While waiting to retry, how often to check whether a camera was plugged in.
+# The check asks Windows for present devices and takes a few milliseconds.
+PLUG_IN_CHECK_INTERVAL_S = 1.0
 
 # USB re-detection polling (fail-back from COHN)
 USB_POLL_INTERVAL_S = 5.0       # How often to check USB bus when COHN is active
 USB_POLL_INITIAL_DELAY_S = 3.0  # Wait before first poll after failover settles
+
+
+def _current_task() -> Optional[asyncio.Task]:
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
 
 
 class ManagerState(Enum):
@@ -141,6 +150,9 @@ class TransportManager:
         # Failover lock — prevents concurrent failover attempts
         self._failover_lock = asyncio.Lock()
 
+        # Held while a camera is being started
+        self._start_lock = asyncio.Lock()
+
         # USB re-detection polling task (active when COHN is the active transport)
         self._usb_poll_task: Optional[asyncio.Task] = None
 
@@ -150,6 +162,12 @@ class TransportManager:
 
         # Transport-switch callback (set by orchestrator to rewire pipeline)
         self.on_transport_switch: Optional[Callable[[str, Transport], Any]] = None
+
+        #: Whether a GoPro was on USB at the last check (None = never checked)
+        self.camera_present: Optional[bool] = None
+
+        #: The user turned the webcam off; nothing connects until reconnect()
+        self.suspended = False
 
         # Stats
         self._failover_count: int = 0
@@ -316,9 +334,40 @@ class TransportManager:
                 log.info("TransportManager active on '%s' (fallback)", name)
                 return True
 
-        log.warning("TransportManager: no transports available at startup")
-        self._state = ManagerState.IDLE
+        # Nothing yet: usually the camera is just not plugged in. Keep looking.
+        log.warning("TransportManager: no camera at startup, waiting for one")
+        self._bus.publish(connection_event(
+            old_state="CONNECTING",
+            new_state="DISCONNECTED",
+            transport_name="none",
+            detail="No camera found at startup",
+        ))
+        self._enter_recovery()
         return False
+
+    def _enter_recovery(self) -> None:
+        """Start retrying in the background (or go idle if that is disabled)."""
+        self._active_name = ""
+        if self._config.auto_recovery:
+            self._state = ManagerState.RECOVERING
+            self._backoff_attempt = 0
+            self._start_recovery_loop()
+        else:
+            self._state = ManagerState.IDLE
+
+    async def finish_starting(self, timeout: float = 5.0) -> None:
+        """Let a camera start that is under way complete before shutting down.
+
+        A camera whose start request is cut off begins streaming anyway and
+        would be left running.
+        """
+        self._running = False
+        try:
+            async with asyncio.timeout(timeout):
+                async with self._start_lock:
+                    pass
+        except TimeoutError:
+            log.debug("The camera is still starting; shutting down anyway")
 
     async def stop(self) -> None:
         """Stop the transport manager and disconnect all transports."""
@@ -338,13 +387,14 @@ class TransportManager:
                 pass
             self._recovery_task = None
 
-        # Disconnect active transport
-        active = self.active_transport
-        if active is not None:
+        # Disconnect the active transport and any that was still starting
+        for name, transport in self._transports.items():
+            if name != old_name and not transport.is_connected:
+                continue
             try:
-                await active.disconnect()
+                await transport.disconnect()
             except Exception as e:
-                log.warning("Error disconnecting '%s': %s", self._active_name, e)
+                log.warning("Error disconnecting '%s': %s", name, e)
 
         self._active_name = ""
 
@@ -409,7 +459,7 @@ class TransportManager:
 
         # Schedule async failover on the event loop
         try:
-            loop = asyncio.get_running_loop()
+            asyncio.get_running_loop()
         except RuntimeError:
             log.error("No running event loop — cannot schedule failover")
             return
@@ -495,6 +545,7 @@ class TransportManager:
                 # All transports exhausted
                 log.error("All transports exhausted after failover")
                 self._state = ManagerState.RECOVERING
+                self._active_name = ""
 
                 self._bus.publish(connection_event(
                     old_state="FREEZE_FRAME",
@@ -553,7 +604,10 @@ class TransportManager:
         transport = self._transports.get(name)
         if transport is None:
             return False
+        async with self._start_lock:
+            return await self._start_transport(name, transport)
 
+    async def _start_transport(self, name: str, transport: Transport) -> bool:
         cfg = self._config
 
         try:
@@ -563,7 +617,7 @@ class TransportManager:
                 timeout=cfg.discover_timeout_s,
             )
             if not discovered:
-                log.warning("Transport '%s' discovery failed", name)
+                log.info("Transport '%s' discovery failed", name)
                 return False
 
             # Connect
@@ -572,7 +626,7 @@ class TransportManager:
                 timeout=cfg.connect_timeout_s,
             )
             if not connected:
-                log.warning("Transport '%s' connect failed", name)
+                log.info("Transport '%s' connect failed", name)
                 return False
 
             # Start stream
@@ -648,61 +702,91 @@ class TransportManager:
                 "Recovery retry in %.1fs (attempt %d)",
                 delay, self._backoff_attempt + 1,
             )
-            await asyncio.sleep(delay)
+            if await self._wait_for_plug_in(delay):
+                self._backoff_attempt = 0
 
-            if not self._running or self._state != ManagerState.RECOVERING:
-                break
-
-            # Publish CONNECTING state so tray shows yellow during recovery
-            self._bus.publish(connection_event(
-                old_state="DISCONNECTED",
-                new_state="CONNECTING",
-                transport_name="",
-                detail=f"Recovery attempt {self._backoff_attempt + 1}",
-            ))
-
-            # Try each transport in priority order
-            for name in self._config.priority:
-                if name not in self._transports:
-                    continue
-
-                success = await self._try_start_transport(name)
-                if success:
-                    self._active_name = name
-                    self._state = ManagerState.ACTIVE
-                    self._backoff_attempt = 0
-
-                    self._bus.publish(transport_event(
-                        old_transport="none",
-                        new_transport=name,
-                        reason="recovery",
-                    ))
-
-                    # Notify orchestrator
-                    await self._notify_transport_switch(name)
-
-                    self._trigger_unfreeze()
-
-                    # Publish STREAMING state so tray turns green
-                    self._bus.publish(connection_event(
-                        old_state="CONNECTING",
-                        new_state="STREAMING",
-                        transport_name=name,
-                        detail="Recovery succeeded",
-                    ))
-
-                    log.info("Recovery succeeded: connected to '%s'", name)
+            async with self._failover_lock:
+                if not self._running or self._state != ManagerState.RECOVERING:
+                    return
+                if await self._recover_once():
                     return
 
-            # All transports failed this round — back to DISCONNECTED
-            self._bus.publish(connection_event(
-                old_state="CONNECTING",
-                new_state="DISCONNECTED",
-                transport_name="",
-                detail=f"Recovery attempt {self._backoff_attempt + 1} failed",
-            ))
-
             self._backoff_attempt += 1
+
+    async def _wait_for_plug_in(self, delay: float) -> bool:
+        """Wait before the next retry; return True at once if a camera appears."""
+        deadline = time.monotonic() + delay
+        was_present = await self._camera_plugged_in()
+        while (remaining := deadline - time.monotonic()) > 0:
+            await asyncio.sleep(min(remaining, PLUG_IN_CHECK_INTERVAL_S))
+            present = await self._camera_plugged_in()
+            if present and not was_present:
+                log.info("Camera plugged in, connecting")
+                return True
+            was_present = present
+        return False
+
+    async def _camera_plugged_in(self) -> bool:
+        if "USB" not in self._transports:
+            return False
+        try:
+            self.camera_present = await self._check_usb_presence() is not None
+            return self.camera_present
+        except Exception as exc:
+            log.debug("USB presence check failed: %s", exc)
+            return False
+
+    async def _recover_once(self) -> bool:
+        """Try every transport once. Returns True if one is now streaming."""
+        # Publish CONNECTING state so tray shows yellow during recovery
+        self._bus.publish(connection_event(
+            old_state="DISCONNECTED",
+            new_state="CONNECTING",
+            transport_name="",
+            detail=f"Recovery attempt {self._backoff_attempt + 1}",
+        ))
+
+        # Try each transport in priority order
+        for name in self._config.priority:
+            if name not in self._transports:
+                continue
+
+            success = await self._try_start_transport(name)
+            if success:
+                self._active_name = name
+                self._state = ManagerState.ACTIVE
+                self._backoff_attempt = 0
+
+                self._bus.publish(transport_event(
+                    old_transport="none",
+                    new_transport=name,
+                    reason="recovery",
+                ))
+
+                # Notify orchestrator
+                await self._notify_transport_switch(name)
+
+                self._trigger_unfreeze()
+
+                # Publish STREAMING state so tray turns green
+                self._bus.publish(connection_event(
+                    old_state="CONNECTING",
+                    new_state="STREAMING",
+                    transport_name=name,
+                    detail="Recovery succeeded",
+                ))
+
+                log.info("Recovery succeeded: connected to '%s'", name)
+                return True
+
+        # All transports failed this round — back to DISCONNECTED
+        self._bus.publish(connection_event(
+            old_state="CONNECTING",
+            new_state="DISCONNECTED",
+            transport_name="",
+            detail=f"Recovery attempt {self._backoff_attempt + 1} failed",
+        ))
+        return False
 
     # ------------------------------------------------------------------
     # Transport switch notification helper
@@ -760,6 +844,7 @@ class TransportManager:
         """Manually trigger failover to a specific transport.
 
         If target_name is empty, fails over to the next in priority order.
+        If that does not work, the previous transport is started again.
 
         Returns True if the failover succeeded.
         """
@@ -786,59 +871,120 @@ class TransportManager:
             if old_name:
                 await self._cleanup_transport(old_name)
 
-            if target_name:
-                success = await self._try_start_transport(target_name)
-                if success:
-                    self._active_name = target_name
-                    self._state = ManagerState.ACTIVE
-                    self._trigger_unfreeze()
-                    self._bus.publish(transport_event(
-                        old_transport=old_name,
-                        new_transport=target_name,
-                        reason="manual",
-                    ))
-                    await self._notify_transport_switch(target_name)
-                    self._bus.publish(connection_event(
-                        old_state="FREEZE_FRAME",
-                        new_state="STREAMING",
-                        transport_name=target_name,
-                    ))
-                    return True
-                self._state = ManagerState.RECOVERING
+            new_name: Optional[str] = target_name
+            if not target_name:
+                new_name = await self._try_failover_chain(old_name)
+            elif not await self._try_start_transport(target_name):
+                new_name = None
+            switched = new_name is not None
+
+            # The switch did not work out: go back to what worked before
+            if new_name is None and old_name and await self._try_start_transport(old_name):
+                log.warning("Could not switch, staying on '%s'", old_name)
+                new_name = old_name
+
+            if new_name is None:
+                self._enter_recovery()
                 self._bus.publish(connection_event(
                     old_state="FREEZE_FRAME",
                     new_state="DISCONNECTED",
                     transport_name="none",
-                    detail=f"Manual failover to '{target_name}' failed",
+                    detail="Manual failover failed",
                 ))
                 return False
-            else:
-                # Try next in chain
-                next_name = await self._try_failover_chain(old_name)
-                if next_name:
-                    self._active_name = next_name
-                    self._state = ManagerState.ACTIVE
-                    self._trigger_unfreeze()
-                    self._bus.publish(transport_event(
-                        old_transport=old_name,
-                        new_transport=next_name,
-                        reason="manual",
-                    ))
-                    await self._notify_transport_switch(next_name)
-                    self._bus.publish(connection_event(
-                        old_state="FREEZE_FRAME",
-                        new_state="STREAMING",
-                        transport_name=next_name,
-                    ))
-                    return True
-                self._state = ManagerState.RECOVERING
-                self._bus.publish(connection_event(
-                    old_state="FREEZE_FRAME",
-                    new_state="DISCONNECTED",
-                    transport_name="none",
-                    detail="All transports exhausted during manual failover",
+
+            self._active_name = new_name
+            self._state = ManagerState.ACTIVE
+            self._trigger_unfreeze()
+            if switched:
+                self._bus.publish(transport_event(
+                    old_transport=old_name,
+                    new_transport=new_name,
+                    reason="manual",
                 ))
+            await self._notify_transport_switch(new_name)
+            self._bus.publish(connection_event(
+                old_state="FREEZE_FRAME",
+                new_state="STREAMING",
+                transport_name=new_name,
+            ))
+            return switched
+
+    async def suspend(self) -> None:
+        """Leave webcam mode and stay disconnected until reconnect()."""
+        self.suspended = True
+        self._stop_usb_poll()
+        task, self._recovery_task = self._recovery_task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        async with self._failover_lock:
+            old_name, self._active_name = self._active_name, ""
+            self._state = ManagerState.IDLE
+            for name, transport in self._transports.items():
+                if name == old_name or transport.is_connected:
+                    await self._cleanup_transport(name)
+        self._bus.publish(connection_event(
+            old_state="STREAMING" if old_name else "DISCONNECTED",
+            new_state="STOPPED",
+            transport_name="none",
+            detail="Turned off by the user",
+        ))
+
+    async def reconnect(self) -> bool:
+        """Start over: drop the connection and try every transport again.
+
+        Unlike force_failover() this includes the current transport, so it
+        works with a single camera connection. Returns True once streaming;
+        otherwise retrying continues in the background.
+        """
+        if not self._running:
+            return False
+
+        self.suspended = False
+        async with self._failover_lock:
+            old_name = self._active_name
+            self._state = ManagerState.FAILING_OVER
+            self._trigger_freeze()
+            self._bus.publish(connection_event(
+                old_state="STREAMING" if old_name else "DISCONNECTED",
+                new_state="CONNECTING",
+                transport_name=old_name,
+                detail="Reconnecting",
+            ))
+            if old_name:
+                await self._cleanup_transport(old_name)
+            if await self._recover_once():
+                return True
+            self._enter_recovery()
+            return False
+
+    async def restart_stream(self) -> bool:
+        """Restart the active stream, e.g. to apply a new resolution.
+
+        If the camera does not start streaming again this falls back to a full
+        reconnect.
+        """
+        async with self._failover_lock:
+            transport = self.active_transport
+            if not self._running or transport is None or self._state != ManagerState.ACTIVE:
                 return False
+            self._trigger_freeze()
+            try:
+                if transport.is_streaming:
+                    await transport.stop_stream()
+                async with self._start_lock:
+                    info = await asyncio.wait_for(
+                        transport.start_stream(), self._config.stream_timeout_s,
+                    )
+            except Exception as exc:
+                log.warning("Restarting the stream failed: %s", exc)
+                info = None
+            if info is not None:
+                await self._notify_transport_switch(self._active_name)
+                self._trigger_unfreeze()
+                return True
+        return await self.reconnect()
 
     # ------------------------------------------------------------------
     # USB re-detection polling (fail-back from COHN to USB)
@@ -869,8 +1015,11 @@ class TransportManager:
 
     def _stop_usb_poll(self) -> None:
         """Cancel the USB presence polling task."""
-        if self._usb_poll_task is not None and not self._usb_poll_task.done():
-            self._usb_poll_task.cancel()
+        task = self._usb_poll_task
+        # The poll loop itself switches back to USB; cancelling it here would
+        # abort that switch halfway, leaving the picture frozen.
+        if task is not None and not task.done() and task is not _current_task():
+            task.cancel()
             log.debug("USB re-detection polling stopped")
         self._usb_poll_task = None
 
@@ -891,7 +1040,7 @@ class TransportManager:
             # Initial delay — let failover settle before first poll
             await asyncio.sleep(USB_POLL_INITIAL_DELAY_S)
 
-            while self._running and self._active_name != "USB":
+            while self._running and self._active_name not in ("USB", ""):
                 try:
                     device = await self._check_usb_presence()
                 except Exception as exc:

@@ -325,7 +325,7 @@ class TestMainModuleStructure:
         import inspect
         from gomaxwebcam import __main__ as mod
         source = inspect.getsource(mod.main)
-        assert "if not headless:" in source
+        assert "if not headless and" in source
 
     def test_dashboard_url_uses_localhost(self):
         """create_dashboard uses '127.0.0.1' for URL regardless of bind host."""

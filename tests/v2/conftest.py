@@ -37,6 +37,22 @@ import pytest
 pytestmark = pytest.mark.no_gopro_needed
 
 
+# ---------------------------------------------------------------------------
+# Keep tests away from the user's settings and from real cameras
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("GOMAXWEBCAM_HOME", str(tmp_path_factory.mktemp("home")))
+    monkeypatch.delenv("GOMAXWEBCAM_CAMERA_HOST", raising=False)
+    monkeypatch.setattr("gomaxwebcam.discovery._enumerate_via_cfgmgr_sync", lambda: None)
+
+    async def _no_camera(_self):
+        return None
+    monkeypatch.setattr(
+        "gomaxwebcam.transport_manager.TransportManager._check_usb_presence", _no_camera)
+
+
 # ===========================================================================
 # open-gopro SDK mock classes
 # ===========================================================================

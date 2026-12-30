@@ -1,25 +1,22 @@
 """
-decode.py — PyAV-based UDP MPEG-TS decode pipeline
+decode.py — UDP MPEG-TS decode pipeline
 
 Receives H.264/H.265 video from the GoPro's UDP preview stream and decodes
 frames into numpy arrays (BGR24, shape H×W×3, dtype uint8) suitable for
 pyvirtualcam output via Unity Capture.
 
 Architecture:
-  - UDPDecoder runs a blocking decode loop on a dedicated thread
-  - Frames are pushed to a callback (typically the frame buffer)
+  - _UdpReceiver owns the UDP socket and queues packets on its own thread
+  - UDPDecoder runs a blocking decode loop on a dedicated thread, reading that
+    queue through PyAV's custom I/O
+  - Frames are pushed to a callback (typically the virtual camera sink)
   - The decode thread is the ONLY thread that touches PyAV objects
-  - Thread-safe stop via threading.Event
 
-Design choices vs v1:
-  - PyAV in-process decode replaces ffmpeg subprocess (no pipe overhead,
-    no orphan process cleanup, no Windows pipe deadlocks)
-  - Direct container.open() on UDP URL with low-latency options
-  - Single-threaded decode (GoPro preview is low-bitrate, ~8 Mbps)
-  - BGR24 output via VideoReformatter (hardware-accelerated swscale)
-    matching v1's ffmpeg -pix_fmt bgr24 for Unity Capture native format
-  - Bounded error recovery: transient UDP packet loss is tolerated,
-    persistent errors trigger clean shutdown with callback notification
+Why the socket is ours and not FFmpeg's: a blocking FFmpeg read on a silent
+socket cannot be interrupted, so stopping while the camera was unplugged used to
+take seconds and could leave the port occupied. Owning the socket makes stop()
+immediate, reports a port conflict clearly, needs no ffmpeg.exe on the PC, and
+lets decoding simply continue when the camera starts sending again.
 
 Usage:
     def on_frame(frame: np.ndarray):
@@ -42,12 +39,12 @@ Thread model:
 """
 
 import logging
-import shutil
-import subprocess
+import socket
 import threading
 import time
-from dataclasses import dataclass, field
-from typing import Callable, Optional, Protocol
+from collections import deque
+from dataclasses import dataclass
+from typing import Any, Callable, Optional, Protocol
 
 import numpy as np
 
@@ -103,33 +100,116 @@ class ErrorCallback(Protocol):
 
 # -- Constants ---------------------------------------------------------------
 
-# Maximum consecutive decode errors before giving up.
-# GoPro UDP streams occasionally drop packets — we tolerate transient errors
-# but shut down if the stream is fundamentally broken.
-_MAX_CONSECUTIVE_ERRORS = 30
+# Largest UDP payload we expect (GoPro sends 1316-byte MPEG-TS datagrams)
+_MAX_DATAGRAM = 65536
 
-# Timeout for opening the UDP stream container (seconds).
-# GoPro takes 1-3 seconds to start the preview stream after the API call.
-_OPEN_TIMEOUT_SEC = 10.0
+# Socket receive buffer. A 1080p key frame arrives as a burst of ~100 packets.
+_SOCKET_BUFFER_BYTES = 4 * 1024 * 1024
 
-# PyAV container options for low-latency UDP MPEG-TS decoding.
-# These mirror the v1 ffmpeg flags but as libav option dicts.
+# Packets waiting to be decoded. When decoding falls this far behind (about two
+# seconds of video) the backlog is dropped so the picture stays live.
+_MAX_BACKLOG_BYTES = 3 * 1024 * 1024
+
+# How long to skip undecodable leading frames while waiting for a key frame.
+_KEYFRAME_WAIT_S = 3.0
+
+# Pause before reopening the stream after it could not be read.
+_REOPEN_DELAY_S = 0.2
+
+# Demuxer options: probe little, because the format is known, and add no delay.
+# "nobuffer" is left out on purpose: it throws away the packets read while
+# probing, often including the key frame, which delays the first picture.
 _CONTAINER_OPTIONS = {
-    # Minimal probing — GoPro stream format is known (H.264 or H.265 in MPEG-TS)
     "analyzeduration": "500000",
     "probesize": "500000",
-    # Low-latency flags
-    "fflags": "nobuffer+discardcorrupt",
+    "fpsprobesize": "0",
+    "fflags": "discardcorrupt",
     "flags": "low_delay",
-    # UDP socket buffer — small to prevent stale frames
-    "buffer_size": "65536",
-    # Don't fail on overrun (UDP packet loss is expected)
-    "overrun_nonfatal": "1",
-    # Reorder queue disabled — GoPro sends packets in order
-    "reorder_queue_size": "0",
-    # Zero mux/demux delay
     "max_delay": "0",
 }
+
+
+class PortInUseError(RuntimeError):
+    """The UDP port for the video stream is taken by another program."""
+
+
+class _UdpReceiver:
+    """Receives datagrams on a thread and serves them as a readable stream."""
+
+    def __init__(self, host: str, port: int) -> None:
+        self._cond = threading.Condition()
+        self._packets: deque[bytes] = deque()
+        self._backlog = 0
+        self._closed = False
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, _SOCKET_BUFFER_BYTES)
+            self._sock.bind((host, port))
+        except OSError as exc:
+            self._sock.close()
+            raise PortInUseError(
+                f"Video port {port} is already in use by another program."
+            ) from exc
+        self._sock.settimeout(0.25)
+        self._thread = threading.Thread(target=self._receive, name="udp-receive", daemon=True)
+        self._thread.start()
+
+    def _receive(self) -> None:
+        while not self._closed:
+            try:
+                data = self._sock.recv(_MAX_DATAGRAM)
+            except socket.timeout:
+                continue
+            except OSError:
+                if self._closed:
+                    break
+                # Windows reports ICMP errors from earlier traffic here
+                time.sleep(0.01)
+                continue
+            with self._cond:
+                if self._backlog + len(data) > _MAX_BACKLOG_BYTES:
+                    log.warning("Decoder is falling behind; skipping ahead to live video")
+                    self._packets.clear()
+                    self._backlog = 0
+                self._packets.append(data)
+                self._backlog += len(data)
+                self._cond.notify()
+
+    def wait_for_data(self) -> bool:
+        """Block until a packet is available. False once closed."""
+        with self._cond:
+            while not self._packets and not self._closed:
+                self._cond.wait()
+            return not self._closed
+
+    def read(self, size: int) -> bytes:
+        """File-like read for PyAV: whatever has arrived, or b"" once closed."""
+        with self._cond:
+            while not self._packets:
+                if self._closed:
+                    return b""
+                self._cond.wait()
+            if self._closed:
+                return b""
+            chunks: list[bytes] = []
+            room = size
+            while self._packets and room > 0:
+                packet = self._packets.popleft()
+                if len(packet) > room:
+                    self._packets.appendleft(packet[room:])
+                    packet = packet[:room]
+                chunks.append(packet)
+                room -= len(packet)
+            self._backlog -= size - room
+            return b"".join(chunks)
+
+    def close(self) -> None:
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
+        self._sock.close()
+        if self._thread is not threading.current_thread():
+            self._thread.join(timeout=1.0)
 
 
 class DecodeStats:
@@ -161,6 +241,8 @@ class DecodeStats:
         self.last_frame_time: Optional[float] = None
         self.decode_fps: float = 0.0
         self.codec_name: str = ""
+        #: Width and height as sent by the camera, before scaling
+        self.source_size: tuple[int, int] = (0, 0)
         self._fps_samples: list[float] = []
         self._fps_window: float = 1.0  # 1-second rolling window
 
@@ -180,13 +262,14 @@ class DecodeStats:
 
         Call this just before decoding a packet. The elapsed time between
         ``begin_decode()`` and the subsequent ``record_frame()`` is the
-        per-frame decode latency reported to the dashboard.
+        per-frame decode latency reported to the dashboard. perf_counter,
+        because monotonic only ticks every 16 ms on Windows.
         """
-        self._decode_start = time.monotonic()
+        self._decode_start = time.perf_counter()
 
     def record_frame(self) -> None:
         """Record a successfully decoded frame with latency measurement."""
-        now = time.monotonic()
+        now = time.perf_counter()
         with self._lock:
             self.frames_decoded += 1
             self.last_frame_time = now
@@ -204,7 +287,7 @@ class DecodeStats:
                 # Trim latency samples to rolling window
                 lat_cutoff = now - self._latency_window
                 self._latency_samples = [
-                    (t, l) for t, l in self._latency_samples if t > lat_cutoff
+                    (t, latency) for t, latency in self._latency_samples if t > lat_cutoff
                 ]
                 self._decode_start = None
 
@@ -251,13 +334,13 @@ class DecodeStats:
         with self._lock:
             age = None
             if self.last_frame_time is not None:
-                age = round(time.monotonic() - self.last_frame_time, 3)
+                age = round(time.perf_counter() - self.last_frame_time, 3)
 
             # Compute average decode latency over the rolling window
             avg_decode_ms = 0.0
             max_decode_ms = 0.0
             if self._latency_samples:
-                latencies = [l for _, l in self._latency_samples]
+                latencies = [latency for _, latency in self._latency_samples]
                 avg_decode_ms = (sum(latencies) / len(latencies)) * 1000.0
                 max_decode_ms = max(latencies) * 1000.0
 
@@ -311,13 +394,14 @@ class UDPDecoder:
         on_frame: Optional[FrameCallback] = None,
         on_error: Optional[ErrorCallback] = None,
         on_stopped: Optional[Callable[[], None]] = None,
+        host: str = "0.0.0.0",
     ):
         """Initialize the UDP decoder.
 
         Args:
             udp_port: UDP port for the MPEG-TS stream.
-            width: Expected frame width (frames not matching are dropped).
-            height: Expected frame height (frames not matching are dropped).
+            width: Output frame width (other sizes are scaled to it).
+            height: Output frame height (other sizes are scaled to it).
             pixel_format: Output pixel format for decoded frames. Default
                 "bgr24" matches v1's ffmpeg output and Unity Capture's native
                 format. Use "rgb24" if downstream expects RGB order.
@@ -325,7 +409,9 @@ class UDPDecoder:
                       of shape (height, width, 3) dtype uint8.
             on_error: Callback for fatal decode errors (stream unrecoverable).
             on_stopped: Callback when the decode loop exits (normal or error).
+            host: Local address to listen on.
         """
+        self.host = host
         self.udp_port = udp_port
         self.width = width
         self.height = height
@@ -338,6 +424,7 @@ class UDPDecoder:
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._is_running = False
+        self._receiver: Optional[_UdpReceiver] = None
 
         self.stats = DecodeStats()
 
@@ -382,6 +469,9 @@ class UDPDecoder:
         log.info("[EVENT:decoder_stop] Stopping decoder...")
         self._stop_event.set()
         self._is_running = False
+        receiver = self._receiver
+        if receiver is not None:
+            receiver.close()  # Unblocks the decode thread at once
 
         if self._thread is not None:
             self._thread.join(timeout=timeout)
@@ -398,26 +488,29 @@ class UDPDecoder:
     def _run_decode_loop(self) -> None:
         """Main decode loop — runs on the dedicated decode thread.
 
-        Tries PyAV direct UDP first. If that fails (common on Windows with
-        certain PyAV/ffmpeg builds), falls back to ffmpeg subprocess piping
-        raw BGR24 frames — the same proven approach v1 uses.
+        Runs until stop(). Silence and damaged data are not fatal: the camera
+        may be restarting, so the stream is reopened when packets return. The
+        only fatal error is failing to get the port.
         """
         try:
-            self._run_pyav_decode()
-        except Exception as pyav_err:
-            log.warning(
-                "[EVENT:decoder_fallback] PyAV UDP failed (%s), "
-                "trying ffmpeg subprocess...", pyav_err,
-            )
-            if self._stop_event.is_set():
-                self._is_running = False
-                return
+            self._receiver = receiver = _UdpReceiver(self.host, self.udp_port)
+        except PortInUseError as exc:
+            log.error("[EVENT:decoder_error] %s", exc)
+            if self._on_error is not None:
+                self._on_error(exc)
+        else:
             try:
-                self._run_ffmpeg_subprocess_decode()
-            except Exception as ffmpeg_err:
-                log.error("[EVENT:decoder_error] Both PyAV and ffmpeg failed: %s", ffmpeg_err)
-                if self._on_error is not None:
-                    self._on_error(ffmpeg_err)
+                while not self._stop_event.is_set() and receiver.wait_for_data():
+                    try:
+                        self._decode_stream(receiver)
+                    except Exception as exc:
+                        if self._stop_event.is_set():
+                            break
+                        self.stats.record_error()
+                        log.warning("[EVENT:decode_error] Reopening stream: %s", exc)
+                    self._stop_event.wait(_REOPEN_DELAY_S)
+            finally:
+                receiver.close()
 
         self._is_running = False
 
@@ -435,217 +528,54 @@ class UDPDecoder:
             self.stats.errors,
         )
 
-    def _run_pyav_decode(self) -> None:
-        """Decode via PyAV direct UDP — preferred when it works."""
+    def _decode_stream(self, receiver: _UdpReceiver) -> None:
+        """Open the stream arriving at the receiver and decode until it ends."""
         import av
 
-        udp_url = f"udp://0.0.0.0:{self.udp_port}"
-        log.info(
-            "[EVENT:decoder_open] Opening stream via PyAV: %s (timeout=%.0fs)",
-            udp_url, _OPEN_TIMEOUT_SEC,
-        )
+        with av.open(receiver, format="mpegts", options=_CONTAINER_OPTIONS) as container:
+            if not container.streams.video:
+                raise RuntimeError("no video in the stream yet")
 
-        container = av.open(
-            udp_url,
-            format="mpegts",
-            options=_CONTAINER_OPTIONS,
-            timeout=_OPEN_TIMEOUT_SEC,
-        )
-
-        try:
-            video_streams = [s for s in container.streams if s.type == "video"]
-            if not video_streams:
-                raise RuntimeError(
-                    f"No video stream found in UDP MPEG-TS on port {self.udp_port}"
-                )
-
-            video_stream = video_streams[0]
-            video_stream.thread_type = "NONE"
-            video_stream.thread_count = 1
-
-            codec_name = video_stream.codec_context.name
-            self.stats.set_codec(codec_name)
+            stream = container.streams.video[0]
+            stream.thread_type = "NONE"
+            self.stats.set_codec(stream.codec_context.name)
+            self.stats.source_size = (stream.codec_context.width, stream.codec_context.height)
             log.info(
-                "[EVENT:decoder_open] PyAV stream opened — codec=%s, %dx%d",
-                codec_name,
-                video_stream.codec_context.width,
-                video_stream.codec_context.height,
+                "[EVENT:decoder_open] Receiving %s video, %dx%d",
+                stream.codec_context.name,
+                stream.codec_context.width,
+                stream.codec_context.height,
             )
 
-            consecutive_errors = 0
-            for packet in container.demux(video_stream):
+            opened_at = time.monotonic()
+            seen_keyframe = False
+            for packet in container.demux(stream):
                 if self._stop_event.is_set():
-                    break
-
-                try:
-                    self.stats.begin_decode()
-                    for av_frame in packet.decode():
-                        if self._stop_event.is_set():
-                            break
-
-                        rgb_frame = av_frame.to_ndarray(format=self.pixel_format)
-
-                        if rgb_frame.shape[0] != self.height or rgb_frame.shape[1] != self.width:
-                            rgb_frame = self._scale_frame(rgb_frame, av_frame, av)
-                            if rgb_frame is None:
-                                self.stats.record_drop()
-                                continue
-
-                        if self._on_frame is not None:
-                            self._on_frame(rgb_frame)
-
-                        self.stats.record_frame()
-                        consecutive_errors = 0
-
-                except av.error.InvalidDataError as e:
-                    consecutive_errors += 1
-                    self.stats.record_error()
-                    if consecutive_errors <= 3 or consecutive_errors % 10 == 0:
-                        log.debug(
-                            "[EVENT:decode_error] Invalid data (%d/%d): %s",
-                            consecutive_errors, _MAX_CONSECUTIVE_ERRORS, e,
-                        )
-                    if consecutive_errors >= _MAX_CONSECUTIVE_ERRORS:
-                        raise RuntimeError(
-                            f"Too many consecutive decode errors ({consecutive_errors})"
-                        ) from e
-
-                except av.error.EOFError:
-                    log.info("[EVENT:decoder_eof] Stream EOF")
-                    break
-
-                except av.AVError as e:
-                    consecutive_errors += 1
-                    self.stats.record_error()
-                    if consecutive_errors <= 3:
-                        log.warning(
-                            "[EVENT:decode_error] AVError (%d/%d): %s",
-                            consecutive_errors, _MAX_CONSECUTIVE_ERRORS, e,
-                        )
-                    if consecutive_errors >= _MAX_CONSECUTIVE_ERRORS:
-                        raise RuntimeError(
-                            f"Too many consecutive decode errors ({consecutive_errors})"
-                        ) from e
-        finally:
-            try:
-                container.close()
-            except Exception:
-                pass
-
-    def _run_ffmpeg_subprocess_decode(self) -> None:
-        """Decode via ffmpeg subprocess — fallback matching v1's proven approach.
-
-        Spawns ffmpeg to receive UDP MPEG-TS and pipe raw BGR24 frames to
-        stdout. This works on all platforms including Windows where PyAV's
-        direct UDP open can fail.
-        """
-        ffmpeg_path = shutil.which("ffmpeg")
-        if not ffmpeg_path:
-            raise RuntimeError("ffmpeg not found in PATH — required for decode fallback")
-
-        frame_size = self.width * self.height * 3  # BGR24
-
-        cmd = [
-            ffmpeg_path,
-            "-loglevel", "warning",
-            # Low-latency options (same as v1)
-            "-fflags", "nobuffer",
-            "-flags", "low_delay",
-            "-analyzeduration", "500000",
-            "-probesize", "500000",
-            # Input
-            "-f", "mpegts",
-            "-i", f"udp://0.0.0.0:{self.udp_port}?overrun_nonfatal=1",
-            # Decode
-            "-threads", "1",
-            # Output — raw BGR24 frames to stdout
-            "-pix_fmt", self.pixel_format,
-            "-s", f"{self.width}x{self.height}",
-            "-f", "rawvideo",
-            "-an", "-sn",
-            "pipe:1",
-        ]
-
-        log.info(
-            "[EVENT:decoder_open] Starting ffmpeg subprocess on port %d (%dx%d %s)",
-            self.udp_port, self.width, self.height, self.pixel_format,
-        )
-
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            bufsize=frame_size * 2,
-        )
-
-        self.stats.set_codec("ffmpeg-subprocess")
-
-        try:
-            while not self._stop_event.is_set():
+                    return
                 self.stats.begin_decode()
-                raw = proc.stdout.read(frame_size)
-                if len(raw) == 0:
-                    log.info("[EVENT:decoder_eof] ffmpeg stdout EOF")
-                    break
-                if len(raw) < frame_size:
-                    self.stats.record_drop()
+                try:
+                    frames = packet.decode()
+                except av.error.FFmpegError as exc:
+                    # Lost packets damage single frames; the next ones recover
+                    self.stats.record_error()
+                    log.debug("[EVENT:decode_error] Skipping damaged packet: %s", exc)
                     continue
+                for frame in frames:
+                    if not seen_keyframe:
+                        # Frames before the first key frame are grey smears
+                        waited = time.monotonic() - opened_at
+                        if not frame.key_frame and waited < _KEYFRAME_WAIT_S:
+                            continue
+                        seen_keyframe = True
+                    self._deliver(frame)
 
-                frame = np.frombuffer(raw, dtype=np.uint8).reshape(
-                    (self.height, self.width, 3)
-                )
-
-                if self._on_frame is not None:
-                    self._on_frame(frame)
-
-                self.stats.record_frame()
-
-        finally:
-            proc.stdout.close()
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-            log.info("[EVENT:decoder_close] ffmpeg subprocess terminated")
-
-    def _scale_frame(
-        self,
-        rgb_frame: np.ndarray,
-        av_frame,  # av.VideoFrame
-        av_module,  # the av module
-    ) -> Optional[np.ndarray]:
-        """Scale a frame to the expected output dimensions using PyAV reformatter.
-
-        Uses libswscale via PyAV for hardware-optimized scaling, avoiding
-        numpy-based nearest-neighbor which is slower for large frames.
-
-        Args:
-            rgb_frame: The decoded frame as numpy array (may be wrong size).
-            av_frame: The original av.VideoFrame (used for reformatting).
-            av_module: The av module reference.
-
-        Returns:
-            Scaled numpy array (height, width, 3) or None if scaling fails.
-        """
-        try:
-            # Use PyAV's built-in reformatter (backed by libswscale)
-            reformatted = av_frame.reformat(
-                width=self.width,
-                height=self.height,
-                format=self.pixel_format,
-            )
-            result = reformatted.to_ndarray()
-
-            if result.shape != (self.height, self.width, 3):
-                log.warning(
-                    "[EVENT:decode_scale] Unexpected shape after reformat: %s",
-                    result.shape,
-                )
-                return None
-
-            return result
-
-        except Exception as e:
-            log.warning("[EVENT:decode_scale] Frame scaling failed: %s", e)
-            return None
+    def _deliver(self, frame: Any) -> None:
+        """Convert a decoded frame to the output size and hand it on."""
+        image = frame.reformat(
+            width=self.width, height=self.height, format=self.pixel_format,
+        ).to_ndarray()
+        if self._stop_event.is_set():
+            return
+        if self._on_frame is not None:
+            self._on_frame(image)
+        self.stats.record_frame()

@@ -10,7 +10,6 @@ Verifies:
   - TransportManager.stop() publishes STOPPED connection event
   - CameraManager.set_transport() publishes current transport state
   - TransportManager.start() calls on_transport_switch so CameraManager observes transport
-  - All connection events contain data keys expected by tray (_STATE_COLORS keys)
 """
 
 from __future__ import annotations
@@ -24,7 +23,6 @@ from gomaxwebcam.events import EventBus, EventType, Event
 from gomaxwebcam.transport.base import Transport, TransportState, StreamInfo
 from gomaxwebcam.transport_manager import TransportManager
 from gomaxwebcam.camera_manager import CameraManager
-from gomaxwebcam.tray import _STATE_COLORS
 
 pytestmark = pytest.mark.no_gopro_needed
 
@@ -262,32 +260,3 @@ class TestCameraManagerSetTransportEvents:
         assert last.data["transport"] == "USB"
 
 
-# ---------------------------------------------------------------------------
-# All published states are recognized by tray color mapping
-# ---------------------------------------------------------------------------
-
-class TestTrayColorMappingCoverage:
-    """Ensure all connection states published by the transport layer
-    are recognized by the tray's _STATE_COLORS mapping."""
-
-    EXPECTED_STATES = {
-        "CONNECTING", "STREAMING", "FREEZE_FRAME", "DISCONNECTED", "STOPPED"
-    }
-
-    def test_all_emitted_states_have_tray_colors(self):
-        """Every connection state the transport layer emits should have a tray color."""
-        for state in self.EXPECTED_STATES:
-            assert state in _STATE_COLORS, (
-                f"State '{state}' emitted by transport layer but not in tray _STATE_COLORS"
-            )
-
-    def test_state_colors_map_to_expected_visual(self):
-        """Verify visual meaning of key states."""
-        # Green = active/streaming
-        assert _STATE_COLORS["STREAMING"] == "#22c55e"
-        # Yellow = transitional
-        assert _STATE_COLORS["CONNECTING"] == "#eab308"
-        assert _STATE_COLORS["FREEZE_FRAME"] == "#eab308"
-        # Grey = inactive
-        assert _STATE_COLORS["DISCONNECTED"] == "#9ca3af"
-        assert _STATE_COLORS["STOPPED"] == "#9ca3af"

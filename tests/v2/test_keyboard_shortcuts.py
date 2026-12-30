@@ -105,7 +105,7 @@ class TestPauseShortcut:
         data = resp.json()
         assert data["ok"] is True
         assert data["paused"] is True
-        mock_pipeline.freeze.assert_called_once()
+        mock_pipeline.pause.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_resume_stream(self, client, auth_token, mock_pipeline):
@@ -118,7 +118,7 @@ class TestPauseShortcut:
         data = resp.json()
         assert data["ok"] is True
         assert data["paused"] is False
-        mock_pipeline.unfreeze.assert_called_once()
+        mock_pipeline.resume.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_pause_no_pipeline(self, client, auth_token, app, mock_orchestrator):

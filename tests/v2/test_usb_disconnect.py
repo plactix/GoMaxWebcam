@@ -172,7 +172,7 @@ class TestUSBDisconnectDetection:
         assert transport.state == TransportState.ERROR
         assert len(disconnect_events) == 1
         assert disconnect_events[0] == ("USB", "health_check_failed")
-        assert "disconnect" in transport.stats.last_error.lower()
+        assert transport.stats.last_error == "The camera stopped responding."
 
     @pytest.mark.anyio
     async def test_recovery_resets_failure_counter(self):

@@ -30,12 +30,10 @@ from typing import Any, Optional
 
 from gomaxwebcam.events import (
     EventBus,
-    EventType,
-    transport_event,
     error_event,
-    connection_event,
+    transport_event,
 )
-from gomaxwebcam.transport.base import Transport, TransportState
+from gomaxwebcam.transport.base import Transport
 
 log = logging.getLogger("gomaxwebcam.failover")
 

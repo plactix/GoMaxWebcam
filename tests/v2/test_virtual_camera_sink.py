@@ -138,7 +138,7 @@ class TestLifecycle:
         assert call_kwargs["width"] == 1920
         assert call_kwargs["height"] == 1080
         assert call_kwargs["fps"] == 30
-        assert call_kwargs["fmt"] == "rgb"
+        assert call_kwargs["fmt"] is mock_module.PixelFormat.BGR
         sink.stop()
 
     def test_start_twice_is_idempotent(self, sink):

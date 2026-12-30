@@ -99,20 +99,10 @@ class TestCredentialsInvalidFlag:
             password="bad_password",
         )
 
-        # Mock the open-gopro import to raise an auth error
-        mock_gopro_cls = MagicMock()
-        mock_gopro = MagicMock()
-        mock_gopro.open = AsyncMock(
-            side_effect=Exception("HTTP 401 Unauthorized")
-        )
-        mock_gopro_cls.return_value = mock_gopro
-        mock_gopro_cls.Interface = MagicMock()
-        mock_gopro_cls.Interface.COHN = "cohn"
-
-        with patch.dict("sys.modules", {
-            "open_gopro": MagicMock(WirelessGoPro=mock_gopro_cls),
-            "open_gopro.models.general": MagicMock(CohnInfo=MagicMock()),
-        }):
+        from gomaxwebcam.transport.camera_http import CameraHttpClient, CameraHttpError
+        with patch.object(CameraHttpClient, "open", AsyncMock(
+            side_effect=CameraHttpError("rejected", credentials=True),
+        )):
             result = await transport.connect()
 
         assert result is False

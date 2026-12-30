@@ -1,23 +1,24 @@
 """
-camera_api.py — Direct HTTPS camera control for the dashboard.
+camera_api.py — Camera control for the dashboard.
 
-Talks to the GoPro camera directly via its HTTPS REST API using COHN
-credentials. Bypasses the open-gopro SDK entirely for reliability.
+Sends Open GoPro requests over the connection that is currently streaming, so
+recording, presets and media work the same over USB and Wi-Fi.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Optional
+from typing import Any, AsyncIterator, Callable, Optional
+from urllib.parse import quote
 
 import httpx
 
 log = logging.getLogger("gomaxwebcam.camera_api")
 
-TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+REQUEST_TIMEOUT_S = 10.0
 
 # GoPro status key IDs (from Open GoPro spec)
-ST_ENCODING = "8"
+ST_ENCODING = "10"
 ST_BATTERY = "70"
 ST_REMAINING_PHOTOS = "34"
 ST_REMAINING_VIDEO_SEC = "35"
@@ -39,53 +40,31 @@ class CameraNotConnected(Exception):
 
 
 class CameraAPI:
-    def __init__(
-        self,
-        get_gopro: Callable[[], Any],
-        cohn_ip: str = "",
-        cohn_user: str = "",
-        cohn_password: str = "",
-    ):
+    """Camera commands for the dashboard.
+
+    Args:
+        get_gopro: Returns the active CameraHttpClient, or None.
+    """
+
+    def __init__(self, get_gopro: Callable[[], Any]):
         self._get_gopro = get_gopro
-        self._cohn_ip = cohn_ip
-        self._cohn_user = cohn_user
-        self._cohn_password = cohn_password
 
-    def set_cohn_credentials(self, ip: str, user: str, password: str) -> None:
-        self._cohn_ip = ip
-        self._cohn_user = user
-        self._cohn_password = password
-        log.info("COHN credentials updated: %s@%s", user, ip)
+    def _client(self) -> Any:
+        client = self._get_gopro()
+        if client is None:
+            raise CameraNotConnected()
+        return client
 
-    def _base_url(self) -> str:
-        if self._cohn_ip:
-            return f"https://{self._cohn_ip}"
-        gp = self._get_gopro()
-        if gp:
-            ip = getattr(gp, "ip_address", None)
-            if ip:
-                return f"http://{ip}:8080"
-        raise CameraNotConnected()
+    async def _response(self, path: str, params: Optional[dict] = None) -> httpx.Response:
+        return await self._client().request(path, params=params, timeout=REQUEST_TIMEOUT_S)
 
-    def _auth(self) -> Optional[httpx.BasicAuth]:
-        if self._cohn_user and self._cohn_password:
-            return httpx.BasicAuth(self._cohn_user, self._cohn_password)
-        return None
-
-    async def _get(self, path: str) -> Any:
-        url = self._base_url() + path
-        async with httpx.AsyncClient(verify=False, timeout=TIMEOUT, auth=self._auth()) as c:
-            r = await c.get(url)
-            r.raise_for_status()
-            ct = r.headers.get("content-type", "")
-            if "json" in ct:
-                return r.json()
-            return {"raw": r.text}
-
-    async def _get_bytes(self, path: str) -> httpx.Response:
-        url = self._base_url() + path
-        async with httpx.AsyncClient(verify=False, timeout=TIMEOUT, auth=self._auth()) as c:
-            return await c.get(url)
+    async def _get(self, path: str, params: Optional[dict] = None) -> dict:
+        resp = await self._response(path, params)
+        resp.raise_for_status()
+        if "json" not in resp.headers.get("content-type", ""):
+            return {"raw": resp.text}
+        data = resp.json()
+        return data if isinstance(data, dict) else {"raw": data}
 
     # -- Recording --
 
@@ -120,6 +99,7 @@ class CameraAPI:
             "PRESET_TITLE_LIGHT_TRAIL": "Light Trail",
             "PRESET_TITLE_BURST_SLOMO": "Slo-Mo",
             "PRESET_TITLE_BIKE": "Bike",
+            "PRESET_TITLE_SUPER_PHOTO": "Super Photo",
         }
         for group in data.get("presetGroupArray", []):
             raw_id = group.get("id", 0)
@@ -129,7 +109,12 @@ class CameraAPI:
             g = {"id": gid, "presets": []}
             for preset in group.get("presetArray", []):
                 raw_title = preset.get("titleId", "")
-                title = title_map.get(str(raw_title), preset.get("customName", "") or str(raw_title))
+                title = (
+                    preset.get("customName")
+                    or title_map.get(str(raw_title))
+                    or str(raw_title).removeprefix("PRESET_TITLE_").replace("_", " ").title()
+                    or "Preset"
+                )
                 g["presets"].append({
                     "id": preset.get("id", 0),
                     "title": title,
@@ -139,11 +124,11 @@ class CameraAPI:
         return {"ok": True, "groups": groups}
 
     async def load_preset(self, preset_id: int) -> dict:
-        await self._get(f"/gopro/camera/presets/load?id={preset_id}")
+        await self._get("/gopro/camera/presets/load", {"id": preset_id})
         return {"ok": True, "preset": preset_id}
 
     async def load_preset_group(self, group_id: int) -> dict:
-        await self._get(f"/gopro/camera/presets/set_group?id={group_id}")
+        await self._get("/gopro/camera/presets/set_group", {"id": group_id})
         return {"ok": True, "group": group_id}
 
     # -- Camera State --
@@ -171,7 +156,7 @@ class CameraAPI:
     async def get_media_list(self) -> dict:
         data = await self._get("/gopro/media/list")
         files = []
-        for group in data.get("media", []):
+        for group in data.get("media") or []:
             directory = group.get("d", "")
             for f in group.get("fs", []):
                 name = f.get("n", "")
@@ -184,18 +169,44 @@ class CameraAPI:
                 })
         return {"ok": True, "files": files}
 
-    def get_download_url(self, path: str) -> str:
-        return f"{self._base_url()}/videos/DCIM/{path}"
+    async def get_thumbnail(self, path: str) -> Optional[bytes]:
+        """JPEG thumbnail of a file, or None if the camera has none."""
+        resp = await self._response("/gopro/media/thumbnail", {"path": path})
+        return resp.content if resp.is_success else None
 
-    def get_thumbnail_url(self, path: str) -> str:
-        return f"{self._base_url()}/gopro/media/thumbnail?path={path}"
+    async def stream_file(self, path: str) -> tuple[int, dict[str, str], AsyncIterator[bytes]]:
+        """Open a media file. Returns (status code, headers, chunks).
+
+        Videos are gigabytes, so the file is passed on piece by piece.
+        """
+        client = self._client()
+        http = httpx.AsyncClient(
+            base_url=client.base_url, auth=client.auth, verify=client.verify, trust_env=False,
+            timeout=httpx.Timeout(30.0, connect=5.0),
+        )
+        try:
+            request = http.build_request("GET", "/videos/DCIM/" + quote(path))
+            resp = await http.send(request, stream=True)
+        except BaseException:
+            await http.aclose()
+            raise
+
+        async def _chunks() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in resp.aiter_raw():
+                    yield chunk
+            finally:
+                await resp.aclose()
+                await http.aclose()
+
+        return resp.status_code, dict(resp.headers), _chunks()
 
     async def get_media_info(self, path: str) -> dict:
-        data = await self._get(f"/gopro/media/info?path={path}")
+        data = await self._get("/gopro/media/info", {"path": path})
         return {"ok": True, "metadata": data}
 
     async def delete_file(self, path: str) -> dict:
-        await self._get(f"/gopro/media/delete/file?path={path}")
+        await self._get("/gopro/media/delete/file", {"path": path})
         return {"ok": True, "deleted": path}
 
     # -- Camera Info --
@@ -216,31 +227,8 @@ class CameraAPI:
     # -- Digital Zoom --
 
     async def set_zoom(self, percent: int) -> dict:
-        await self._get(f"/gopro/camera/digital_zoom?percent={percent}")
+        await self._get("/gopro/camera/digital_zoom", {"percent": percent})
         return {"ok": True, "zoom": percent}
-
-    # -- Webcam / Preview --
-
-    async def webcam_start(self, resolution: int = 12, fov: int = 0, port: int = 8554) -> dict:
-        data = await self._get(f"/gopro/webcam/start?res={resolution}&fov={fov}&port={port}&protocol=TS")
-        return {"ok": True, "webcam_status": data.get("status", 0)}
-
-    async def webcam_stop(self) -> dict:
-        await self._get("/gopro/webcam/stop")
-        await self._get("/gopro/webcam/exit")
-        return {"ok": True}
-
-    async def webcam_status(self) -> dict:
-        data = await self._get("/gopro/webcam/status")
-        return {"ok": True, "status": data.get("status", 0), "error": data.get("error", 0)}
-
-    async def preview_start(self) -> dict:
-        await self._get("/gopro/camera/stream/start")
-        return {"ok": True}
-
-    async def preview_stop(self) -> dict:
-        await self._get("/gopro/camera/stream/stop")
-        return {"ok": True}
 
     # -- Sleep (via HTTP) --
 

@@ -212,7 +212,7 @@ def _enumerate_via_wmi() -> list[GoProDevice]:
         vid, pid = _parse_vid_pid(device_id)
         if vid in GOPRO_VENDOR_IDS:
             # Extract serial from the USB composite device entry.
-            # DeviceID format: USB\VID_xxxx&PID_xxxx\C3531350067212
+            # DeviceID format: USB\VID_xxxx&PID_xxxx\C0000000000212
             # The serial is the part after the last backslash, but only
             # on the composite device entry (no &MI_ in the ID).
             entry_serial = _extract_serial_from_device_id(device_id)
@@ -306,7 +306,7 @@ def _extract_serial_from_device_id(device_id: str) -> Optional[str]:
     """Extract serial number from a USB DeviceID string.
 
     The USB composite device entry has the format:
-        USB\\VID_2672&PID_0059\\C3531350067212
+        USB\\VID_2672&PID_0059\\C0000000000212
     The serial is the last segment, but only on entries that do NOT contain
     '&MI_' (which indicates a child interface, not the composite device).
     """
@@ -327,7 +327,7 @@ def compute_ip_from_serial(serial: str) -> Optional[str]:
     Open GoPro spec: the USB IP is 172.2X.1YZ.51 where XYZ are the
     last three digits of the serial number.
 
-    Example: serial "C3531350067212" → last 3 digits "212"
+    Example: serial "C0000000000212" → last 3 digits "212"
              → 172.22.112.51
 
     Works for all GoPro models that use the Open GoPro USB protocol

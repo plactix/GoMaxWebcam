@@ -27,7 +27,7 @@ import logging
 import platform
 import re
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Optional
 
@@ -531,8 +531,8 @@ class _WindowsWiFiBackend(_WiFiBackend):
         profile_xml = self._create_wifi_profile_xml(ssid, password)
 
         # Add the profile
-        import tempfile
         import os
+        import tempfile
 
         profile_path = os.path.join(tempfile.gettempdir(), f"gomaxwebcam_wifi_{ssid}.xml")
         try:
@@ -735,8 +735,6 @@ class _MacOSWiFiBackend(_WiFiBackend):
 
     async def scan(self) -> list[WiFiNetwork]:
         """Scan for WiFi networks using CoreWLAN via system_profiler or airport."""
-        iface = await self._get_wifi_interface()
-
         # Try airport scan (faster, more reliable output)
         airport_path = "/System/Library/PrivateFrameworks/Apple80211.framework/Versions/Current/Resources/airport"
         rc, stdout, stderr = await self._run_cmd(

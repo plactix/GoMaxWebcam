@@ -33,12 +33,17 @@ from pathlib import Path
 from typing import Optional
 
 import uvicorn
-from platformdirs import user_runtime_dir
+
+from gomaxwebcam import __version__
+from gomaxwebcam.paths import runtime_dir
 
 log = logging.getLogger("gomaxwebcam")
 
-_APP_NAME = "GoMaxWebcam-v2"
 _LOCK_FILENAME = "gomaxwebcam.lock"
+
+# Windows locks are mandatory: a locked byte cannot be read by others. Lock one
+# far beyond the text, so a second instance can still read the dashboard URL.
+_LOCK_BYTE = 1 << 30
 
 
 # ---------------------------------------------------------------------------
@@ -83,6 +88,7 @@ class _InstanceLock:
         if sys.platform == "win32":
             import msvcrt
             try:
+                os.lseek(self._fd, _LOCK_BYTE, os.SEEK_SET)
                 msvcrt.locking(self._fd, msvcrt.LK_NBLCK, 1)
                 return True
             except (OSError, IOError):
@@ -121,13 +127,15 @@ class _InstanceLock:
         return None
 
     def release(self) -> None:
-        """Release the lock and remove the file."""
+        """Release the lock and remove the file (only if we hold it)."""
+        if self._fd is None:
+            return
         if self._fd is not None:
             try:
                 if sys.platform == "win32":
                     import msvcrt
                     try:
-                        os.lseek(self._fd, 0, os.SEEK_SET)
+                        os.lseek(self._fd, _LOCK_BYTE, os.SEEK_SET)
                         msvcrt.locking(self._fd, msvcrt.LK_UNLCK, 1)
                     except (OSError, IOError):
                         pass
@@ -163,7 +171,7 @@ def _find_free_port() -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="gomaxwebcam",
-        description="GoMaxWebcam v2 -- GoPro virtual camera bridge",
+        description="Use a GoPro as a webcam in Zoom, Teams, OBS and other apps.",
     )
     parser.add_argument(
         "--headless",
@@ -175,30 +183,40 @@ def main() -> None:
         action="store_true",
         help="Enable debug logging",
     )
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Do not open the dashboard in the browser at startup",
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Address the dashboard listens on (default: this PC only)",
+    )
+    parser.add_argument("--version", action="version", version=f"GoMaxWebcam {__version__}")
     args = parser.parse_args()
 
-    # -- Logging setup --
-    level = logging.DEBUG if args.debug else logging.INFO
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
-    )
+    # A windowed .exe has no console; anything printing to it would crash.
+    has_console = sys.stderr is not None
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
     headless = args.headless or _detect_headless()
 
     # -- Single-instance check --
-    lock_dir = Path(user_runtime_dir(_APP_NAME, ensure_exists=True))
-    lock = _InstanceLock(lock_dir / _LOCK_FILENAME)
+    lock = _InstanceLock(runtime_dir() / _LOCK_FILENAME)
 
     if not lock.try_acquire():
         # Another instance is running -- open its dashboard and exit
         existing_url = lock.read_existing_url()
         if existing_url:
-            log.info("Another instance is running. Opening dashboard: %s", existing_url)
-            webbrowser.open(existing_url)
+            print("GoMaxWebcam is already running. Opening its dashboard.", flush=True)
+            if not args.no_browser:
+                webbrowser.open(existing_url)
         else:
-            log.info("Another instance is running (no dashboard URL found).")
+            print("GoMaxWebcam is already running.", flush=True)
         sys.exit(0)
 
     atexit.register(lock.release)
@@ -206,17 +224,19 @@ def main() -> None:
     # -- Config --
     from gomaxwebcam.config import Config
     cfg = Config.load()
-    if args.debug:
-        cfg.logging.debug = True
+    debug = args.debug or cfg.logging.debug
+
+    from gomaxwebcam.logging_config import setup_logging
+    setup_logging(debug=debug, console=has_console, max_total_mb=cfg.logging.log_max_size_mb)
 
     # -- Component creation --
-    from gomaxwebcam.events import EventBus
     from gomaxwebcam.camera_manager import CameraManager
     from gomaxwebcam.dashboard.status_tracker import CameraStatusTracker
+    from gomaxwebcam.events import EventBus
     from gomaxwebcam.orchestrator import AppOrchestrator
-    from gomaxwebcam.transport_manager import TransportManager, TransportManagerConfig
-    from gomaxwebcam.transport.usb import USBTransport
     from gomaxwebcam.transport.cohn import COHNTransport
+    from gomaxwebcam.transport.usb import USBTransport
+    from gomaxwebcam.transport_manager import TransportManager, TransportManagerConfig
 
     event_bus = EventBus()
     camera_manager = CameraManager(event_bus)
@@ -226,7 +246,9 @@ def main() -> None:
     # priority_for_manager() converts lowercase TOML names ("usb") to the
     # uppercase names registered with TransportManager ("USB").
     tm_config = TransportManagerConfig(
-        priority=cfg.transport.priority_for_manager(),
+        priority=[
+            name for name in cfg.transport.priority_for_manager() if name in ("USB", "COHN")
+        ] or ["USB", "COHN"],
         backoff_base_s=float(cfg.advanced.backoff_base_seconds),
         backoff_cap_s=float(cfg.advanced.backoff_cap_seconds),
         usb_poll_interval_s=cfg.advanced.usb_poll_interval,
@@ -252,14 +274,13 @@ def main() -> None:
         keepalive_interval=cfg.advanced.keepalive_interval,
         max_consecutive_failures=cfg.advanced.max_consecutive_failures,
     ))
-    # Load COHN credentials from persistence store (populated by BLE provisioning)
+    # Wi-Fi credentials saved by the Bluetooth setup, if it was ever done
     from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore
     _cohn_store = CohnCredentialStore()
-    _cohn_serial = cfg.camera.camera_serial or "7212"
-    _cohn_creds = _cohn_store.load_credentials(_cohn_serial[-4:] if len(_cohn_serial) > 4 else _cohn_serial)
+    _cohn_creds = next((c for c in _cohn_store.list_cameras() if c.is_valid), None)
 
     transport_manager.register_transport("COHN", COHNTransport(
-        ip_address=(_cohn_creds.ip_address if _cohn_creds else None) or cfg.camera.last_known_ip or None,
+        ip_address=_cohn_creds.ip_address if _cohn_creds else None,
         username=_cohn_creds.username if _cohn_creds else "",
         password=_cohn_creds.password if _cohn_creds else "",
         certificate=_cohn_creds.certificate if _cohn_creds else "",
@@ -268,9 +289,10 @@ def main() -> None:
         resolution=_res,
         fov=_fov,
         keepalive_interval=cfg.advanced.keepalive_interval,
+        max_consecutive_failures=cfg.advanced.max_consecutive_failures,
     ))
 
-    bind_host = "0.0.0.0" if headless else "127.0.0.1"
+    bind_host = args.host
     port = _find_free_port()
 
     # -- AppOrchestrator owns the lifecycle --
@@ -280,6 +302,7 @@ def main() -> None:
         transport_manager=transport_manager,
         status_tracker=status_tracker,
     )
+    orchestrator.frame_timeout_s = float(cfg.advanced.frame_timeout_seconds)
 
     # create_dashboard() builds the FastAPI app with lifespan-managed
     # startup/shutdown tied to the orchestrator's start()/stop().
@@ -291,6 +314,8 @@ def main() -> None:
         port=port,
     )
 
+    app.state.config = cfg
+
     dashboard_url = orchestrator.dashboard_url
     lock.write_info(dashboard_url)
 
@@ -301,11 +326,14 @@ def main() -> None:
     shutdown_event = threading.Event()
 
     async def _run_server() -> None:
+        nonlocal server
         uvi_config = uvicorn.Config(
             app,
             host=bind_host,
             port=port,
-            log_level="debug" if args.debug else "warning",
+            log_level="debug" if debug else "warning",
+            log_config=None,  # Ours is already set up; the default needs a console
+            timeout_graceful_shutdown=2,
             loop="asyncio",
         )
         server = uvicorn.Server(uvi_config)
@@ -316,24 +344,29 @@ def main() -> None:
         await server.serve()
 
     server_task: Optional[asyncio.Task] = None
+    server: Optional[uvicorn.Server] = None
 
     def _start_loop() -> None:
         nonlocal server_task
         asyncio.set_event_loop(loop)
         server_task = loop.create_task(_run_server())
-        loop.run_until_complete(server_task)
-        shutdown_event.set()
+        try:
+            loop.run_until_complete(server_task)
+        except BaseException:
+            log.exception("The dashboard server stopped unexpectedly")
+        finally:
+            shutdown_event.set()
 
     loop_thread = threading.Thread(target=_start_loop, name="asyncio-loop", daemon=True)
     loop_thread.start()
 
-    log.info("Dashboard: %s", dashboard_url)
-    if headless:
-        print(f"Dashboard URL: {dashboard_url}", flush=True)
+    log.info("Dashboard at http://127.0.0.1:%d", port)  # The token stays out of the log
+    print("GoMaxWebcam is running. Press Ctrl+C here to quit.", flush=True)
+    print(f"Dashboard URL: {dashboard_url}", flush=True)
 
     # Open the dashboard automatically on startup when configured and not headless.
     # Poll until the server is actually accepting connections before opening browser.
-    if cfg.dashboard.open_browser_on_start and not headless:
+    if cfg.dashboard.open_browser_on_start and not headless and not args.no_browser:
         def _open_browser_when_ready() -> None:
             import time as _time
             for _ in range(30):  # max 15 seconds
@@ -373,9 +406,9 @@ def main() -> None:
                 await orchestrator.shutdown()
             except Exception:
                 log.debug("Orchestrator shutdown failed", exc_info=True)
-            # Cancel the server task to unblock the loop
-            if server_task is not None:
-                server_task.cancel()
+            # Let the server finish open requests and leave its loop
+            if server is not None:
+                server.should_exit = True
 
         if loop.is_running():
             future = asyncio.run_coroutine_threadsafe(_graceful_stop(), loop)
@@ -387,6 +420,11 @@ def main() -> None:
             except Exception:
                 log.debug("Graceful shutdown future did not complete in 10s", exc_info=True)
         shutdown_event.set()
+
+    # The dashboard's Quit button. A thread, because stopping waits for the loop.
+    app.state.request_quit = lambda: threading.Thread(
+        target=_signal_handler, args=(signal.SIGTERM, None), daemon=True,
+    ).start()
 
     signal.signal(signal.SIGINT, _signal_handler)
     # SIGTERM may not be available on Windows in all contexts
@@ -408,7 +446,9 @@ def main() -> None:
     atexit.register(_atexit_cleanup)
 
     # -- Tray icon on a daemon thread (desktop mode) --
-    if not headless:
+    # macOS allows windows and icons on the main thread only; the dashboard has
+    # a Quit button, so the app runs without an icon there.
+    if not headless and sys.platform != "darwin":
         try:
             from gomaxwebcam.tray import run_tray
 
@@ -416,14 +456,12 @@ def main() -> None:
                 try:
                     run_tray(
                         dashboard_url=dashboard_url,
-                        event_bus=event_bus,
+                        get_status=lambda: status_tracker.current.to_dict(),
                         on_quit=lambda: _signal_handler(signal.SIGTERM, None),
                     )
                 except Exception:
-                    log.debug("Tray thread exited with error", exc_info=True)
-                finally:
-                    # If tray exits (e.g. user quit), ensure shutdown propagates
-                    shutdown_event.set()
+                    log.warning("The tray icon is not available. Quit from the dashboard instead.")
+                    log.debug("Tray icon error", exc_info=True)
 
             tray_thread = threading.Thread(
                 target=_tray_thread,

@@ -393,7 +393,7 @@ class TestConnectionErrors:
         assert result is False
         assert transport.state == TransportState.ERROR
         assert transport.stats.last_error is not None
-        assert "password" in transport.stats.last_error.lower()
+        assert "not set up" in transport.stats.last_error
 
     async def test_connect_failure_records_error_in_stats(self):
         """Connection errors should be recorded in transport stats."""
@@ -438,13 +438,13 @@ class TestStreamingErrors:
         _connect_transport(transport, gopro)
 
         with (
-            patch("gomaxwebcam.transport.cohn.WEBCAM_STATUS_POLL_MAX_S", 0.3),
-            patch("gomaxwebcam.transport.cohn.WEBCAM_STATUS_POLL_INTERVAL_S", 0.05),
+            patch("gomaxwebcam.transport.http_transport.WEBCAM_STATUS_POLL_MAX_S", 0.3),
+            patch("gomaxwebcam.transport.http_transport.WEBCAM_STATUS_POLL_INTERVAL_S", 0.05),
         ):
             info = await transport.start_stream()
 
         assert info is None
-        assert transport.stats.last_error == "Webcam status timeout"
+        assert transport.stats.last_error == "The camera did not start sending video in time."
 
     async def test_webcam_start_network_error(self):
         """Network error during webcam_start should be handled gracefully."""
@@ -489,8 +489,8 @@ class TestStreamingErrors:
         _connect_transport(transport, gopro_idle)
 
         with (
-            patch("gomaxwebcam.transport.cohn.WEBCAM_STATUS_POLL_MAX_S", 0.2),
-            patch("gomaxwebcam.transport.cohn.WEBCAM_STATUS_POLL_INTERVAL_S", 0.05),
+            patch("gomaxwebcam.transport.http_transport.WEBCAM_STATUS_POLL_MAX_S", 0.2),
+            patch("gomaxwebcam.transport.http_transport.WEBCAM_STATUS_POLL_INTERVAL_S", 0.05),
         ):
             info = await transport.start_stream()
         assert info is None

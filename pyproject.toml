@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools>=68.0", "setuptools-scm>=8.0"]
+requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "gomaxwebcam"
-version = "2.0.0-dev"
-description = "Cross-platform open source webcam utility for GoPro cameras"
+dynamic = ["version"]
+description = "Use a GoPro as a webcam in Zoom, Teams, OBS and other apps"
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.12"
+# Upper limit: pyvirtualcam and PyAV need ready-made builds for each version
+requires-python = ">=3.12,<3.15"
 authors = [
     {name = "GoMaxWebcam Contributors"},
 ]
@@ -17,48 +18,74 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: End Users/Desktop",
     "License :: OSI Approved :: MIT License",
-    "Operating System :: OS Independent",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Multimedia :: Video",
 ]
 dependencies = [
-    "open-gopro>=0.20.0",
-    "bleak>=0.21.0",
     "av>=12.0.0",
     "pyvirtualcam>=0.11.0",
     "numpy>=1.26.0",
     "psutil>=5.9.0",
     "fastapi>=0.111.0",
-    "uvicorn[standard]>=0.30.0",
+    "uvicorn>=0.30.0",
     "httpx>=0.27.0",
     "pystray>=0.19.0",
     "Pillow>=10.0.0",
     "keyring>=25.0.0",
     "platformdirs>=4.0.0",
     "tomli-w>=1.0.0",
-    "sse-starlette>=2.0.0",
 ]
 
 [project.urls]
-Homepage = "https://github.com/InFase/GoMaxWebcam"
-Repository = "https://github.com/InFase/GoMaxWebcam"
-"Bug Tracker" = "https://github.com/InFase/GoMaxWebcam/issues"
-Documentation = "https://github.com/InFase/GoMaxWebcam#readme"
+Homepage = "https://github.com/plactix/GoMaxWebcam"
+Repository = "https://github.com/plactix/GoMaxWebcam"
+"Bug Tracker" = "https://github.com/plactix/GoMaxWebcam/issues"
+Documentation = "https://github.com/plactix/GoMaxWebcam#readme"
 
 [project.optional-dependencies]
+# Experimental Wi-Fi setup over Bluetooth. Python 3.12 and 3.13 only for now:
+# open-gopro needs a Bluetooth library without builds for 3.14.
+wireless = [
+    "open-gopro>=0.20.0",
+    "bleak>=0.21.0",
+]
 dev = [
+    "aiohttp>=3.9",
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "pytest-cov>=5.0",
+    "pytest-timeout>=2.3",
     "ruff>=0.4.0",
 ]
 
 [project.scripts]
 gomaxwebcam = "gomaxwebcam.__main__:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+packages = [
+    "gomaxwebcam",
+    "gomaxwebcam.UnityCapture",
+    "gomaxwebcam.ble",
+    "gomaxwebcam.dashboard",
+    "gomaxwebcam.pipeline",
+    "gomaxwebcam.transport",
+]
+
+[tool.setuptools.package-dir]
+"" = "src"
+"gomaxwebcam.UnityCapture" = "UnityCapture"
+
+[tool.setuptools.package-data]
+"gomaxwebcam.UnityCapture" = ["*.dll", "LICENSE.txt"]
+"gomaxwebcam.dashboard" = ["static/*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "gomaxwebcam.__version__"}
 
 [tool.pytest.ini_options]
 testpaths = ["tests/v2"]
@@ -70,7 +97,8 @@ markers = [
 
 [tool.ruff]
 target-version = "py312"
-line-length = 100
+line-length = 120
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W"]
+ignore = ["N818"]  # Exception names need no "Error" suffix

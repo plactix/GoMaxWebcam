@@ -127,12 +127,10 @@ class TestIsGoPro:
         assert scanner._is_gopro(device) is False
 
     def test_service_uuid_match(self, scanner):
+        """Windows often leaves the name out, so the service must be enough."""
         from gomaxwebcam.ble.uuids import GOPRO_SERVICE_UUID
-        device = MockBLEDevice(
-            name="Unknown",
-            metadata={"uuids": [GOPRO_SERVICE_UUID]},
-        )
-        assert scanner._is_gopro(device) is True
+        adv = MagicMock(local_name=None, service_uuids=[GOPRO_SERVICE_UUID], manufacturer_data={})
+        assert scanner._is_gopro_adv(MockBLEDevice(name=None), adv) is True
 
 
 # ---------------------------------------------------------------------------
@@ -158,10 +156,10 @@ class TestMakeDiscovered:
         assert gp.name == "Unknown GoPro"
         assert gp.serial_suffix == ""
 
-    def test_rssi_from_device(self, scanner):
-        device = MockBLEDevice(name="GoPro 1234", rssi=-45)
-        gp = scanner._make_discovered(device)
-        assert gp.rssi == -45
+    def test_rssi_unknown_without_advertisement(self, scanner):
+        """bleak reports signal strength only in the advertisement."""
+        gp = scanner._make_discovered(MockBLEDevice(name="GoPro 1234"))
+        assert gp.rssi == -100
 
     def test_rssi_from_adv_data(self, scanner):
         device = MockBLEDevice(name="GoPro 1234", rssi=-45)
@@ -178,22 +176,19 @@ class TestMakeDiscovered:
 class TestScanOnce:
     @pytest.mark.anyio
     async def test_finds_gopro_devices(self, scanner):
-        mock_devices = [
-            MockBLEDevice(address="AA:BB:CC:DD:EE:01", name="GoPro 1234", rssi=-50),
-            MockBLEDevice(address="AA:BB:CC:DD:EE:02", name="Random Speaker", rssi=-30),
-            MockBLEDevice(address="AA:BB:CC:DD:EE:03", name="GoPro 5678", rssi=-60),
-        ]
+        found = [("01", "GoPro 1234"), ("02", "Random Speaker"), ("03", "GoPro 5678")]
 
-        mock_instance = MagicMock()
-        mock_instance.discover = AsyncMock(return_value=mock_devices)
-        mock_cls = MagicMock(return_value=mock_instance)
+        def make_scanner(detection_callback, **_kwargs):
+            async def start():
+                for address, name in found:
+                    adv = MagicMock(local_name=name, service_uuids=[], manufacturer_data={}, rssi=-50)
+                    detection_callback(MockBLEDevice(address=address, name=name), adv)
+            return MagicMock(start=start, stop=AsyncMock())
 
-        with _patch_bleak(scanner_cls=mock_cls):
+        with _patch_bleak(scanner_cls=make_scanner):
             results = await scanner.scan_once(timeout=3.0)
 
-        assert len(results) == 2
-        assert results[0].name == "GoPro 1234"
-        assert results[1].name == "GoPro 5678"
+        assert [gopro.name for gopro in results] == ["GoPro 1234", "GoPro 5678"]
 
     @pytest.mark.anyio
     async def test_empty_scan(self, scanner):
@@ -227,14 +222,14 @@ class TestScanOnce:
 
     @pytest.mark.anyio
     async def test_uses_custom_timeout(self, scanner):
-        mock_instance = MagicMock()
-        mock_instance.discover = AsyncMock(return_value=[])
-        mock_cls = MagicMock(return_value=mock_instance)
-
-        with _patch_bleak(scanner_cls=mock_cls):
-            await scanner.scan_once(timeout=7.5)
-
-        mock_instance.discover.assert_awaited_once_with(timeout=7.5)
+        """With no camera around, the scan lasts as long as asked."""
+        import time
+        instance = MagicMock(start=AsyncMock(), stop=AsyncMock())
+        with _patch_bleak(scanner_cls=MagicMock(return_value=instance)):
+            began = time.monotonic()
+            assert await scanner.scan_once(timeout=0.2) == []
+        assert 0.15 < time.monotonic() - began < 2.0
+        instance.stop.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------

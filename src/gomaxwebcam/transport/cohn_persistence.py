@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from gomaxwebcam.paths import config_dir
+
 log = logging.getLogger("gomaxwebcam.transport.cohn_persistence")
 
 
@@ -48,19 +50,14 @@ log = logging.getLogger("gomaxwebcam.transport.cohn_persistence")
 def get_default_db_path() -> Path:
     """Return the standard path for the COHN credential database.
 
-    Uses platformdirs for platform-appropriate config location:
+    It sits next to config.toml:
       - Windows: %LOCALAPPDATA%/GoMaxWebcam-v2/cohn_db.json
       - macOS:   ~/Library/Application Support/GoMaxWebcam-v2/cohn_db.json
       - Linux:   ~/.config/GoMaxWebcam-v2/cohn_db.json
     """
-    try:
-        import platformdirs
-        config_dir = Path(platformdirs.user_config_dir("GoMaxWebcam-v2"))
-        config_dir.mkdir(parents=True, exist_ok=True)
-        return config_dir / "cohn_db.json"
-    except ImportError:
-        log.warning("platformdirs not installed, using local cohn_db.json")
-        return Path("cohn_db.json")
+    folder = config_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / "cohn_db.json"
 
 
 # ---------------------------------------------------------------------------
@@ -254,9 +251,11 @@ class CohnCredentialStore:
 
                 # Use the cohn_db's insert method
                 # open-gopro's CohnDb stores by camera serial
-                cohn_db.insert_or_update_credentials(
-                    credentials.camera_serial, cohn_info,
-                )
+                # (renamed between SDK versions)
+                insert = getattr(cohn_db, "insert_or_update_credentials", None)
+                if insert is None:
+                    insert = cohn_db.insert_credentials
+                insert(credentials.camera_serial, cohn_info)
 
                 log.info(
                     "Stored credentials for serial %s (ip=%s)",
@@ -302,6 +301,8 @@ class CohnCredentialStore:
         Returns:
             List of StoredCOHNCredentials for all known cameras.
         """
+        if not self._db_path.is_file():
+            return []  # Wi-Fi was never set up; its packages may be missing too
         try:
             db, cohn_db = self._open_db()
             try:
@@ -309,10 +310,12 @@ class CohnCredentialStore:
                 # TinyDB: iterate all documents in the default table
                 for doc in db.all():
                     serial = doc.get("serial", "") or doc.get("camera_serial", "")
-                    ip = doc.get("ip_address", "")
-                    username = doc.get("username", "")
-                    password = doc.get("password", "")
-                    certificate = doc.get("certificate", "")
+                    # The SDK nests the fields; older entries had them on top
+                    fields = doc.get("credentials") or doc
+                    ip = fields.get("ip_address", "")
+                    username = fields.get("username", "")
+                    password = fields.get("password", "")
+                    certificate = fields.get("certificate", "")
 
                     if serial:
                         results.append(StoredCOHNCredentials(
@@ -477,8 +480,8 @@ class CohnCredentialStore:
         Raises:
             ImportError: If tinydb or open-gopro is not installed.
         """
-        from tinydb import TinyDB
         from open_gopro.database.cohn_db import CohnDb
+        from tinydb import TinyDB
 
         # Ensure parent directory exists
         self._db_path.parent.mkdir(parents=True, exist_ok=True)

@@ -23,25 +23,24 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Any, Optional
+from typing import Any
 
 from gomaxwebcam.ble.gatt_client import GoProBLEClient
 from gomaxwebcam.ble.uuids import (
-    FEATURE_ID_COMMAND,
-    FEATURE_ID_QUERY,
-    FEATURE_ID_NETWORK_MGMT,
-    COHN_GET_STATUS,
-    COHN_SET_SETTING,
-    COHN_CREATE_CERT,
     COHN_CLEAR_CERT,
+    COHN_CREATE_CERT,
     COHN_GET_CERT,
-    WIFI_SCAN_START,
-    WIFI_SCAN_RESULTS,
-    WIFI_CONNECT,
+    COHN_GET_STATUS,
+    FEATURE_ID_COMMAND,
+    FEATURE_ID_NETWORK_MGMT,
+    FEATURE_ID_QUERY,
     WIFI_CONNECT_NEW,
+    WIFI_SCAN_RESULTS,
+    WIFI_SCAN_START,
 )
+from gomaxwebcam.privacy import remember_secret
 
 log = logging.getLogger("gomaxwebcam.ble.cohn")
 
@@ -172,7 +171,7 @@ class COHNProvisioner:
             response = await self._ble.write_network_management(request)
 
             if response is not None:
-                log.debug("WiFi scan start response: %s", response.hex())
+                log.debug("WiFi scan start response: %d bytes", len(response))
             else:
                 log.warning("No response to WiFi scan start (may still work via notification)")
 
@@ -188,7 +187,7 @@ class COHNProvisioner:
                 self._set_state(COHNState.ERROR)
                 return []
 
-            log.debug("WiFi scan results raw: %s", results_response.hex())
+            log.debug("WiFi scan results raw: %d bytes", len(results_response))
             networks = self._decode_wifi_scan_results(results_response)
             log.info("Camera found %d WiFi networks", len(networks))
 
@@ -281,7 +280,7 @@ class COHNProvisioner:
                 log.warning("No response to COHN status query")
                 return self._credentials
 
-            log.debug("COHN status raw response: %s", response.hex())
+            log.debug("COHN status raw response: %d bytes", len(response))
             self._decode_cohn_status(response)
             return self._credentials
 
@@ -316,7 +315,9 @@ class COHNProvisioner:
     ) -> bool:
         """Send WiFi credentials to the camera and wait for connection."""
         self._set_state(COHNState.CONNECTING_WIFI)
-        log.info("Connecting camera to WiFi network: '%s'", ssid)
+        remember_secret(ssid)
+        remember_secret(password)
+        log.info("Connecting camera to Wi-Fi")
 
         try:
             # Encode WiFi connect request with SSID and password
@@ -341,7 +342,7 @@ class COHNProvisioner:
                 self._set_state(COHNState.ERROR)
                 return False
 
-            log.info("Camera connected to WiFi '%s'", ssid)
+            log.info("Camera connected to Wi-Fi")
             return True
 
         except Exception as e:
@@ -398,8 +399,10 @@ class COHNProvisioner:
                 self._set_state(COHNState.ERROR)
                 return False
 
-            # Decode certificate from response
-            cert = self._decode_certificate_response(response)
+            # The reply only confirms creation; the certificate is a query
+            request = bytes([FEATURE_ID_QUERY, COHN_GET_CERT])
+            response = await self._ble.write_query(request)
+            cert = self._decode_certificate_response(response or b"")
             if cert:
                 self._credentials.certificate = cert
                 log.info("COHN certificate created (%d bytes)", len(cert))
@@ -629,7 +632,7 @@ class COHNProvisioner:
         return connected, ip_address
 
     def _decode_certificate_response(self, response: bytes) -> str:
-        """Decode a certificate creation response.
+        """Decode a ResponseCOHNCert message (field 1: result, 2: PEM).
 
         Returns the PEM certificate string, or empty string on failure.
         """
@@ -640,7 +643,7 @@ class COHNProvisioner:
         while offset < len(response):
             try:
                 fn, wt, value, offset = self._decode_field(response, offset)
-                if fn == 1 and isinstance(value, bytes):
+                if fn == 2 and isinstance(value, bytes):
                     # Certificate PEM data
                     return value.decode("utf-8", errors="replace")
             except Exception:
@@ -686,7 +689,7 @@ class COHNProvisioner:
                     log.debug("COHN username: %s", self._credentials.username)
                 elif fn == 4 and isinstance(value, bytes):
                     self._credentials.password = value.decode("utf-8", errors="replace")
-                    log.debug("COHN password: %s", self._credentials.password)
+                    remember_secret(self._credentials.password)
                 elif fn == 5 and isinstance(value, bytes):
                     self._credentials.ip_address = value.decode("utf-8", errors="replace")
                     log.debug("COHN IP: %s", self._credentials.ip_address)
@@ -694,9 +697,7 @@ class COHNProvisioner:
                     log.debug("COHN enabled: %s", bool(value))
                 elif fn == 7 and isinstance(value, bytes):
                     self._credentials.ssid = value.decode("utf-8", errors="replace")
-                    log.debug("COHN SSID: %s", self._credentials.ssid)
-                elif fn == 8 and isinstance(value, bytes):
-                    log.debug("COHN MAC: %s", value.decode("utf-8", errors="replace"))
+                    remember_secret(self._credentials.ssid)
             except Exception:
                 break
 

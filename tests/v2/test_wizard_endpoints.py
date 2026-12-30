@@ -37,6 +37,18 @@ from gomaxwebcam.dashboard.status_tracker import CameraStatusTracker
 from gomaxwebcam.events import EventBus
 
 
+def _has_route(app, path: str) -> bool:
+    """Newer FastAPI versions nest included routers, so search them too."""
+    def paths(routes):
+        for route in routes:
+            yield getattr(route, "path", None)
+            nested = getattr(route, "original_router", None) or getattr(route, "router", None)
+            if nested is not None:
+                yield from paths(nested.routes)
+    return path in set(paths(app.routes))
+
+
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -731,11 +743,7 @@ class TestWizardProgress:
     @pytest.mark.asyncio
     async def test_progress_route_exists(self, app):
         """Progress SSE route should be registered."""
-        routes = [
-            r for r in app.routes
-            if hasattr(r, "path") and r.path == "/api/wizard/progress"
-        ]
-        assert len(routes) == 1
+        assert _has_route(app, "/api/wizard/progress")
 
     @pytest.mark.asyncio
     async def test_progress_subscription(self, wizard_state):
@@ -1063,11 +1071,7 @@ class TestWizardConfirm:
     @pytest.mark.asyncio
     async def test_confirm_route_exists(self, app):
         """Confirm route should be registered."""
-        routes = [
-            r for r in app.routes
-            if hasattr(r, "path") and r.path == "/api/wizard/confirm"
-        ]
-        assert len(routes) == 1
+        assert _has_route(app, "/api/wizard/confirm")
 
 
 # ---------------------------------------------------------------------------

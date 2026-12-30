@@ -68,7 +68,7 @@ def _make_mock_transport(name: str, *, discover_ok: bool = True,
 
 class FakeDeviceInfo:
     """Minimal fake GoProDeviceInfo for test assertions."""
-    def __init__(self, serial: str = "C3531350067212", ip: str = "172.22.112.51"):
+    def __init__(self, serial: str = "C0000000000212", ip: str = "172.22.112.51"):
         self.serial_number = serial
         self.camera_ip = ip
 
@@ -179,7 +179,7 @@ async def test_usb_poll_emits_event_on_detection():
     # Check that USB_REDETECTED event was published
     found = [e for e in bus.recent_events if e.type == EventType.USB_REDETECTED]
     assert len(found) >= 1
-    assert found[0].data["camera_serial"] == "C3531350067212"
+    assert found[0].data["camera_serial"] == "C0000000000212"
     assert found[0].data["camera_ip"] == "172.22.112.51"
 
     mgr._stop_usb_poll()

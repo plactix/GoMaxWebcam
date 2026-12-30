@@ -385,7 +385,7 @@ class TestCohnCredentialStore:
                 result = store.store_credentials(creds)
 
                 assert result is True
-                mock_cohn_db_instance.insert_credentials.assert_called_once()
+                mock_cohn_db_instance.insert_or_update_credentials.assert_called_once()
                 mock_db_instance.close.assert_called_once()
 
     def test_store_credentials_empty_serial(self, tmp_db_path: Path):
@@ -455,6 +455,7 @@ class TestCohnCredentialStore:
 
     def test_list_cameras(self, tmp_db_path: Path):
         """list_cameras returns all cameras from the database."""
+        tmp_db_path.touch()
         mock_docs = [
             {
                 "serial": "1234",
@@ -714,7 +715,7 @@ class TestCredentialStoreRoundTrip:
             stored[serial] = info
 
         mock_cohn_db_instance.search_credentials = _search
-        mock_cohn_db_instance.insert_credentials = _insert
+        mock_cohn_db_instance.insert_or_update_credentials = _insert
 
         mock_db_instance = MagicMock()
 

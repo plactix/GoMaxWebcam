@@ -25,9 +25,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum, auto
-from typing import AsyncIterator, Optional
+from typing import Any, AsyncIterator, Optional
 
 log = logging.getLogger("gomaxwebcam.transport")
 
@@ -269,6 +269,7 @@ class Transport(ABC):
                 vcam_sink.submit_frame(frame)
         """
         import numpy as np
+
         from gomaxwebcam.pipeline.decode import UDPDecoder
 
         if self._state != TransportState.STREAMING:

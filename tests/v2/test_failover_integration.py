@@ -373,6 +373,7 @@ class TestOrchestratorIntegration:
         mock_pipeline.freeze = MagicMock()
         mock_pipeline.unfreeze = MagicMock()
         mock_pipeline.stop = AsyncMock()
+        mock_pipeline.switch_stream = AsyncMock(return_value=True)
         orch._pipeline = mock_pipeline
 
         # Wire callbacks manually (normally done in start(), but we skip

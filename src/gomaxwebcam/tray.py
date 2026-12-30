@@ -1,71 +1,45 @@
 """
-tray.py -- System tray integration for GoMaxWebcam v2.
+tray.py -- System tray icon for GoMaxWebcam v2.
 
-Uses pystray for the system tray icon with:
-  - Left-click: open dashboard URL in default browser
-  - Right-click menu: Status, Open Dashboard, Quit
-  - Icon color changes by state:
-      green  = streaming / connected
-      yellow = connecting / discovering / freeze-frame
-      red    = error
-      grey   = paused / stopped / disconnected
-  - Tooltip: "GoMaxWebcam - [state] | [transport]"
+  - Left-click: open the dashboard in the default browser
+  - Right-click menu: status, Open Dashboard, Quit
+  - Colour: green = live, yellow = connecting, red = needs attention, grey = idle
+  - Tooltip: the same status text the dashboard shows
 
-Icons are generated programmatically as colored circles using Pillow
-(no bundled icon files).
-
-The tray subscribes to the EventBus for CONNECTION and TRANSPORT events
-to update icon color and tooltip in real time.  Cross-thread communication
-between the EventBus (asyncio loop thread) and pystray (main thread) uses
-a thread-safe ``queue.Queue`` to avoid asyncio.Queue cross-loop issues.
+The status is polled once a second from the status tracker, whose snapshots
+are immutable and therefore safe to read from this thread.
 """
 
 from __future__ import annotations
 
 import logging
-import queue
 import threading
 import webbrowser
-from typing import Callable, Optional
+from typing import Callable
 
 from PIL import Image, ImageDraw
-
-from gomaxwebcam.events import EventBus, EventType
 
 log = logging.getLogger("gomaxwebcam.tray")
 
 # Icon size (pixels)
 _ICON_SIZE = 64
 
-# State-to-color mapping
+# Colour per ui_state (see dashboard/status_labels.py)
 _STATE_COLORS: dict[str, str] = {
-    "STREAMING": "#22c55e",    # green
-    "CONNECTED": "#22c55e",    # green (connected, ready)
-    "CONNECTING": "#eab308",   # yellow
-    "DISCOVERING": "#eab308",  # yellow
-    "ERROR": "#ef4444",        # red
-    "DISCONNECTED": "#9ca3af", # grey
-    "FREEZE_FRAME": "#eab308", # yellow (degraded)
-    "STOPPED": "#9ca3af",      # grey
-    "PAUSED": "#9ca3af",       # grey
+    "streaming": "#22c55e",     # green
+    "connecting": "#eab308",    # yellow
+    "freeze_frame": "#eab308",  # yellow
+    "error": "#ef4444",         # red
+    "paused": "#9ca3af",        # grey
 }
 
 _DEFAULT_COLOR = "#9ca3af"  # grey
 
+_POLL_S = 1.0
 
-# ---------------------------------------------------------------------------
-# Icon generation
-# ---------------------------------------------------------------------------
 
 def _make_icon(color: str) -> Image.Image:
-    """Generate a simple colored circle icon.
-
-    Args:
-        color: Hex color string (e.g. "#22c55e").
-
-    Returns:
-        PIL Image suitable for pystray.
-    """
+    """Draw a coloured circle on a transparent background."""
     img = Image.new("RGBA", (_ICON_SIZE, _ICON_SIZE), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     margin = 4
@@ -76,162 +50,61 @@ def _make_icon(color: str) -> Image.Image:
     return img
 
 
-# ---------------------------------------------------------------------------
-# Tray runner
-# ---------------------------------------------------------------------------
-
 def run_tray(
     dashboard_url: str,
-    event_bus: EventBus,
+    get_status: Callable[[], dict],
     on_quit: Callable[[], None],
 ) -> None:
-    """Create and run the system tray icon (blocks on main thread).
+    """Show the tray icon. Blocks until the user chooses Quit.
 
     Args:
         dashboard_url: Full URL including auth token for the dashboard.
-        event_bus: EventBus to subscribe to for state updates.
-        on_quit: Callback invoked when the user selects Quit.
+        get_status: Returns the current ``state_label`` and ``ui_state``.
+        on_quit: Called when the user selects Quit.
     """
     import pystray
-    from pystray import MenuItem, Menu
+    from pystray import Menu, MenuItem
 
-    # Mutable state shared between event listener and menu
-    state_info: dict[str, str] = {
-        "connection": "DISCONNECTED",
-        "transport": "none",
-    }
+    stopped = threading.Event()
 
-    icon: Optional[pystray.Icon] = None
-
-    # Thread-safe queue for forwarding EventBus events to the tray thread
-    _event_queue: queue.Queue = queue.Queue(maxsize=64)
-
-    def _open_dashboard() -> None:
-        webbrowser.open(dashboard_url)
-
-    def _on_left_click(icon_obj: pystray.Icon, item: object) -> None:
-        _open_dashboard()
-
-    def _get_status_label() -> str:
-        return f"{state_info['connection']} | {state_info['transport']}"
-
-    def _update_icon_state(connection_state: str, transport_name: str) -> None:
-        """Update icon color and tooltip from event data."""
-        state_info["connection"] = connection_state
-        state_info["transport"] = transport_name
-
-        color = _STATE_COLORS.get(connection_state, _DEFAULT_COLOR)
-        new_icon = _make_icon(color)
-        tooltip = f"GoMaxWebcam - {connection_state} | {transport_name}"
-
-        if icon is not None:
-            icon.icon = new_icon
-            icon.title = tooltip
-
-    def _drain_event_queue() -> None:
-        """Process any pending events from the thread-safe queue.
-
-        Called from the tray's icon polling or after each menu update.
-        """
-        while True:
-            try:
-                event = _event_queue.get_nowait()
-            except queue.Empty:
-                break
-
-            if event.type == EventType.CONNECTION:
-                new_state = event.data.get("new_state", "DISCONNECTED")
-                transport = event.data.get("transport", state_info["transport"])
-                _update_icon_state(new_state, transport)
-            elif event.type == EventType.TRANSPORT:
-                new_transport = event.data.get("new_transport", "none")
-                _update_icon_state(state_info["connection"], new_transport)
-
-    def _quit_action() -> None:
-        if icon is not None:
-            icon.stop()
+    def _quit() -> None:
+        stopped.set()
+        icon.stop()
         on_quit()
-
-    # Build menu
-    menu = Menu(
-        MenuItem(
-            lambda _text: f"Status: {_get_status_label()}",
-            action=None,
-            enabled=False,
-        ),
-        Menu.SEPARATOR,
-        MenuItem("Open Dashboard", lambda: _open_dashboard()),
-        Menu.SEPARATOR,
-        MenuItem("Quit", lambda: _quit_action()),
-    )
 
     icon = pystray.Icon(
         name="GoMaxWebcam",
         icon=_make_icon(_DEFAULT_COLOR),
-        title="GoMaxWebcam - DISCONNECTED",
-        menu=menu,
+        title="GoMaxWebcam",
+        menu=Menu(
+            MenuItem(lambda _item: get_status()["state_label"], action=None, enabled=False),
+            Menu.SEPARATOR,
+            # default=True makes this the left-click action
+            MenuItem("Open Dashboard", lambda: webbrowser.open(dashboard_url), default=True),
+            Menu.SEPARATOR,
+            MenuItem("Quit", lambda: _quit()),
+        ),
     )
 
-    # On platforms that support default action (left-click), wire it up
-    icon.default = _on_left_click
-
-    # -- Subscribe to EventBus in a background thread --
-    # Uses its own asyncio loop to iterate the async EventSubscription,
-    # then forwards events to the thread-safe _event_queue for the tray
-    # thread to consume.  This avoids asyncio.Queue cross-loop issues.
-    def _event_listener() -> None:
-        """Listen for connection/transport events and forward to thread-safe queue."""
-        import asyncio
-
-        async def _listen() -> None:
-            subscription = event_bus.subscribe(
-                event_types={EventType.CONNECTION, EventType.TRANSPORT},
-            )
+    def _follow_status() -> None:
+        shown = None
+        while not stopped.wait(_POLL_S):
             try:
-                async for event in subscription:
-                    try:
-                        _event_queue.put_nowait(event)
-                    except queue.Full:
-                        # Drop oldest and retry
-                        try:
-                            _event_queue.get_nowait()
-                        except queue.Empty:
-                            pass
-                        try:
-                            _event_queue.put_nowait(event)
-                        except queue.Full:
-                            pass
-
-                    # Update icon from the event on this thread too,
-                    # since pystray icon property updates are thread-safe
-                    if event.type == EventType.CONNECTION:
-                        new_state = event.data.get("new_state", "DISCONNECTED")
-                        transport = event.data.get(
-                            "transport", state_info["transport"]
-                        )
-                        _update_icon_state(new_state, transport)
-                    elif event.type == EventType.TRANSPORT:
-                        new_transport = event.data.get("new_transport", "none")
-                        _update_icon_state(state_info["connection"], new_transport)
+                status = get_status()
+                current = (status["ui_state"], status["state_label"])
+                if current != shown:
+                    icon.icon = _make_icon(_STATE_COLORS.get(current[0], _DEFAULT_COLOR))
+                    icon.title = f"GoMaxWebcam: {current[1]}"
+                    icon.update_menu()
+                    shown = current
             except Exception:
-                log.debug("Tray event listener stopped", exc_info=True)
+                log.debug("Updating the tray icon failed", exc_info=True)
 
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(_listen())
-        except Exception:
-            pass
-        finally:
-            loop.close()
+    threading.Thread(target=_follow_status, name="tray-status", daemon=True).start()
 
-    listener_thread = threading.Thread(
-        target=_event_listener,
-        name="tray-event-listener",
-        daemon=True,
-    )
-    listener_thread.start()
-
-    # Blocks until icon.stop() is called
     log.info("System tray started")
-    icon.run()
+    try:
+        icon.run()
+    finally:
+        stopped.set()
     log.info("System tray stopped")

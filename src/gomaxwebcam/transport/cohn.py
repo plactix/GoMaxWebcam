@@ -1,25 +1,16 @@
 """
 transport/cohn.py — COHN (Camera On Home Network) transport for GoPro cameras.
 
-Wraps open-gopro SDK's WirelessGoPro for camera control over COHN (WiFi Station
-mode with HTTPS). The camera must be pre-provisioned onto the home network
-(via BLE provisioning or the GoPro app) before this transport can connect.
+Controls a camera that has joined the home Wi-Fi network, over HTTPS. The
+camera must first be set up once over Bluetooth (the dashboard's Wi-Fi setup),
+which yields its address, user name, password and root certificate. Those are
+kept in cohn_db.json by CohnCredentialStore.
 
-The COHN transport:
-  1. Validates that COHN credentials (ip, username, password, certificate) are
-     available — either passed directly or loaded by open-gopro from its cohn_db
-  2. Opens a WirelessGoPro instance with Interface.COHN
-  3. Starts the MPEG-TS preview stream over UDP via webcam_start
-  4. Sends periodic keep-alive pings via webcam_status
-  5. Stops stream, exits webcam, and closes the SDK connection on shutdown
-
-Credential lifecycle:
-  - open-gopro owns COHN credential persistence in its cohn_db.json
-  - Credentials can also be passed as CohnInfo at construction time
-  - No keyring duplication — open-gopro is the single source of truth
-
-For CI/testing, the WirelessGoPro handle can be replaced with a mock
-via _inject_gopro().
+The transport:
+  1. Checks that credentials are available
+  2. Connects over HTTPS, trusting only the camera's own certificate, and looks
+     the camera up on the network again if its address has changed
+  3. Streams, keeps alive and stops exactly like the USB transport
 """
 
 from __future__ import annotations
@@ -28,69 +19,53 @@ import asyncio
 import logging
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
-from gomaxwebcam.transport.base import (
-    Transport,
-    TransportState,
-    StreamInfo,
-    TransportStats,
+from gomaxwebcam.transport.base import TransportState
+from gomaxwebcam.transport.camera_http import CameraHttpClient, CameraHttpError
+from gomaxwebcam.transport.http_transport import (  # noqa: F401  (re-exported)
+    ALLOWED_FOVS,
+    ALLOWED_RESOLUTIONS,
+    CONNECT_TIMEOUT_S,
+    FOV_LINEAR,
+    FOV_NARROW,
+    FOV_SUPERVIEW,
+    FOV_WIDE,
+    KEEPALIVE_INTERVAL_S,
+    MAX_CONSECUTIVE_FAILURES,
+    RES_480,
+    RES_720,
+    RES_1080,
+    HttpTransport,
 )
 
 log = logging.getLogger("gomaxwebcam.transport.cohn")
 
 # Default UDP port for MPEG-TS stream (same as USB)
 COHN_UDP_PORT = 8554
+COHN_HTTPS_PORT = 443
+MDNS_TIMEOUT_S = 4.0
 
-# Webcam resolution codes (match open_gopro.models.streaming.WebcamResolution)
-RES_480 = 4
-RES_720 = 7
-RES_1080 = 12
-
-# Webcam FOV codes (match open_gopro.models.streaming.WebcamFOV)
-FOV_WIDE = 0
-FOV_NARROW = 2
-FOV_SUPERVIEW = 3
-FOV_LINEAR = 4
-
-# Only expose 16:9 modes at 30fps
-ALLOWED_RESOLUTIONS = {RES_1080, RES_720, RES_480}
-ALLOWED_FOVS = {FOV_WIDE, FOV_NARROW, FOV_SUPERVIEW, FOV_LINEAR}
-
-# Timeouts
-CONNECT_TIMEOUT_S = 30
-STREAM_START_TIMEOUT_S = 20
-HEALTH_CHECK_TIMEOUT_S = 5
-KEEPALIVE_INTERVAL_S = 2.5
-
-# Status polling
-WEBCAM_STATUS_POLL_INTERVAL_S = 0.5
-WEBCAM_STATUS_POLL_MAX_S = 15.0
-
-# Resolution → (width, height) mapping
-_RES_DIMENSIONS: dict[int, tuple[int, int]] = {
-    RES_1080: (1920, 1080),
-    RES_720:  (1280, 720),
-    RES_480:  (854, 480),
-}
+NOT_SET_UP_MESSAGE = "Wi-Fi is not set up for this camera yet."
+CREDENTIALS_MESSAGE = (
+    "The camera no longer accepts the saved Wi-Fi setup. Run Wi-Fi setup again."
+)
 
 
-class COHNTransport(Transport):
-    """COHN (Camera On Home Network) transport wrapping open-gopro's WirelessGoPro.
-
-    Connects to a GoPro camera provisioned on the home WiFi network.  All COHN
-    credential management is delegated to the open-gopro SDK (CohnInfo / cohn_db).
+class COHNTransport(HttpTransport):
+    """Streams from a camera on the home network.
 
     Args:
-        ip_address: Camera IP on the local network (from CohnInfo or mDNS).
-        username: COHN Basic Auth username.
-        password: COHN Basic Auth password (from BLE provisioning).
-        certificate: PEM certificate string from the camera.
-        cohn_db: Path to open-gopro's COHN credential database.
+        ip_address: Camera address on the local network, optionally with ":port".
+        username: Basic Auth user name.
+        password: Basic Auth password (from Bluetooth setup).
+        certificate: PEM root certificate from the camera.
+        cohn_db: Path of the credential database (informational).
         udp_port: Local UDP port for MPEG-TS stream (default 8554).
         resolution: Webcam resolution code (default RES_1080).
         fov: Webcam FOV code (default FOV_WIDE).
         keepalive_interval: Seconds between keep-alive pings.
+        max_consecutive_failures: Failed pings before the camera counts as gone.
     """
 
     def __init__(
@@ -104,22 +79,21 @@ class COHNTransport(Transport):
         resolution: int = RES_1080,
         fov: int = FOV_WIDE,
         keepalive_interval: float = KEEPALIVE_INTERVAL_S,
+        max_consecutive_failures: int = MAX_CONSECUTIVE_FAILURES,
     ):
-        super().__init__(name="COHN")
+        super().__init__(
+            name="COHN",
+            udp_port=udp_port,
+            resolution=resolution,
+            fov=fov,
+            keepalive_interval=keepalive_interval,
+            max_consecutive_failures=max_consecutive_failures,
+        )
         self._ip_address = ip_address
         self._username = username
         self._password = password
         self._certificate = certificate
         self._cohn_db = cohn_db
-        self._udp_port = udp_port
-        self._resolution = resolution
-        self._fov = fov
-        self._keepalive_interval = keepalive_interval
-
-        # open-gopro SDK handle — set during connect(), cleared on disconnect()
-        self._gopro: Any = None  # WirelessGoPro instance
-        self._connected_at: float = 0.0
-        self._keepalive_task: asyncio.Task | None = None
 
         # Set to True when a connection/auth failure indicates stale credentials
         self._credentials_invalid: bool = False
@@ -129,453 +103,131 @@ class COHNTransport(Transport):
     # ------------------------------------------------------------------
 
     async def discover(self, timeout: float = 10.0) -> bool:
-        """Validate that COHN credentials are available for connection.
+        """Return True if the camera was set up for Wi-Fi and can be tried.
 
-        With pre-configured credentials (ip_address + password), this simply
-        validates the credential set is complete.  Without credentials, attempts
-        mDNS discovery to find a GoPro on the local network.
-
-        Returns True if credentials are available and a camera can be reached.
+        Without credentials there is nothing to connect with, so this fails at
+        once instead of searching the network.
         """
         self._set_state(TransportState.DISCOVERING)
 
         if self._ip_address and self._password:
-            log.info(
-                "COHN discovery: credentials pre-configured for %s",
-                self._ip_address,
-            )
             self._stats.camera_model = f"GoPro@{self._ip_address} (COHN)"
             return True
 
-        # Try mDNS discovery as fallback
-        log.info(
-            "Discovering GoPro on local network via mDNS (timeout=%.1fs)",
-            timeout,
-        )
-        try:
-            from zeroconf import Zeroconf, ServiceBrowser
-
-            found_ip: str | None = None
-            found_event = asyncio.Event()
-            loop = asyncio.get_event_loop()
-
-            class _Listener:
-                def add_service(self, zc: Any, type_: str, name: str) -> None:
-                    nonlocal found_ip
-                    import socket
-                    info = zc.get_service_info(type_, name)
-                    if info and info.addresses:
-                        addr = socket.inet_ntoa(info.addresses[0])
-                        log.info("mDNS: found GoPro at %s (%s)", addr, name)
-                        found_ip = addr
-                        loop.call_soon_threadsafe(found_event.set)
-
-                def remove_service(self, *a: Any) -> None:
-                    pass
-
-                def update_service(self, *a: Any) -> None:
-                    pass
-
-            zc = Zeroconf()
-            browser = ServiceBrowser(
-                zc, "_gopro-web._tcp.local.", _Listener()
-            )
-            try:
-                await asyncio.wait_for(found_event.wait(), timeout=timeout)
-            except asyncio.TimeoutError:
-                log.warning("mDNS discovery timed out after %.1fs", timeout)
-            finally:
-                browser.cancel()
-                zc.close()
-
-            if found_ip:
-                self._ip_address = found_ip
-                self._stats.camera_model = f"GoPro@{found_ip} (COHN)"
-                return True
-
-            log.warning("No GoPro found via mDNS")
-            self._set_state(TransportState.ERROR)
-            self._stats.last_error = "No GoPro found via mDNS"
-            return False
-
-        except ImportError:
-            log.error("zeroconf not installed — cannot use mDNS discovery")
-            self._set_state(TransportState.ERROR)
-            self._stats.last_error = "zeroconf not installed"
-            return False
-        except Exception as e:
-            log.error("mDNS discovery failed: %s", e)
-            self._set_state(TransportState.ERROR)
-            self._stats.last_error = str(e)
-            return False
+        self._stats.last_error = NOT_SET_UP_MESSAGE
+        self._set_state(TransportState.DISCONNECTED)
+        return False
 
     async def connect(self) -> bool:
-        """Open a WirelessGoPro connection in COHN-only mode.
-
-        Creates a WirelessGoPro instance with Interface.COHN, passing
-        pre-provisioned CohnInfo credentials.  The SDK handles TLS
-        certificate verification and HTTP Basic Auth internally.
-        """
+        """Connect over HTTPS and check that the camera accepts our credentials."""
         if not self._ip_address:
             log.error("Cannot connect: no camera IP (run discover() first)")
             return False
 
         if not self._password:
             log.error("Cannot connect: no COHN password (credentials missing)")
+            self._stats.last_error = NOT_SET_UP_MESSAGE
             self._set_state(TransportState.ERROR)
-            self._stats.last_error = "COHN password not configured"
             return False
 
         self._set_state(TransportState.CONNECTING)
+        await self._close_client()
         log.info("Connecting to GoPro via COHN at %s...", self._ip_address)
 
         try:
-            from open_gopro import WirelessGoPro
-            from open_gopro.models.general import CohnInfo
-
-            # Build CohnInfo credentials for the SDK
-            cohn_info = CohnInfo(
-                ip_address=self._ip_address,
-                username=self._username,
-                password=self._password,
-                certificate=self._certificate,
+            await asyncio.wait_for(self._open_at_known_or_new_address(), CONNECT_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            error = "The camera took too long to respond."
+        except Exception as e:
+            error = str(e)
+            if getattr(e, "credentials", False) or self._is_credential_error(e):
+                self._mark_credentials_invalid()
+                error = CREDENTIALS_MESSAGE
+        else:
+            self._credentials_invalid = False
+            info = getattr(self._gopro, "info", None)
+            info = info if isinstance(info, dict) else {}
+            self._stats.camera_serial = info.get("serial_number") or ""
+            self._stats.camera_model = (
+                info.get("model_name") or f"GoPro@{self._ip_address} (COHN)"
             )
-
-            # Create WirelessGoPro in COHN-only mode (no BLE, no WiFi AP)
-            kwargs: dict[str, Any] = {
-                "interfaces": {WirelessGoPro.Interface.COHN},
-                "cohn_credentials": cohn_info,
-            }
-            if self._cohn_db is not None:
-                kwargs["cohn_db"] = self._cohn_db
-
-            gopro = WirelessGoPro(**kwargs)
-
-            # Open the connection (SDK handles TLS + auth)
-            await asyncio.wait_for(
-                gopro.open(),
-                timeout=CONNECT_TIMEOUT_S,
-            )
-
-            if not gopro.is_http_connected:
-                log.error("WirelessGoPro opened but HTTP not connected")
-                await gopro.close()
-                self._set_state(TransportState.ERROR)
-                self._stats.last_error = "HTTP connection failed after open"
-                return False
-
-            self._gopro = gopro
-            self._credentials_invalid = False  # Reset on successful connect
-
-            # Validate connectivity with a webcam status check
-            try:
-                resp = await gopro.http_command.webcam_status()
-                log.info("COHN webcam status check: ok=%s", resp.ok)
-            except Exception as e:
-                log.warning("Initial webcam status check failed: %s (continuing)", e)
-
-            # Populate stats
-            self._stats.camera_serial = self._username or "cohn"
-            self._stats.camera_model = f"GoPro@{self._ip_address} (COHN)"
+            self._stats.last_error = None
             self._connected_at = time.monotonic()
             self._set_state(TransportState.CONNECTED)
             log.info("COHN connection established to %s", self._ip_address)
             return True
 
-        except asyncio.TimeoutError:
-            log.error("COHN connection timed out after %ds", CONNECT_TIMEOUT_S)
-            self._set_state(TransportState.ERROR)
-            self._stats.last_error = "Connection timeout"
-            return False
-        except ImportError:
-            log.error("open-gopro not installed — cannot use COHN transport")
-            self._set_state(TransportState.ERROR)
-            self._stats.last_error = "open-gopro not installed"
-            return False
-        except Exception as e:
-            log.error("COHN connection failed: %s", e, exc_info=True)
-            self._set_state(TransportState.ERROR)
-            self._stats.last_error = str(e)
-            # Detect credential/certificate errors → flag for re-provisioning
-            if self._is_credential_error(e):
-                self._mark_credentials_invalid()
-            return False
+        log.warning("COHN connection failed: %s", error)
+        await self._close_client()
+        self._stats.last_error = error
+        self._set_state(TransportState.ERROR)
+        return False
 
-    async def start_stream(self) -> Optional[StreamInfo]:
-        """Start the MPEG-TS preview stream via open-gopro's webcam_start.
-
-        Sends the webcam start command via the SDK, then polls webcam_status
-        until the camera reports HIGH_POWER_PREVIEW.
-
-        Returns StreamInfo on success, None on failure.
-        """
-        if self._state != TransportState.CONNECTED:
-            log.error("Cannot start stream: not connected (state=%s)", self._state.name)
-            return None
-
-        if self._gopro is None:
-            log.error("Cannot start stream: no WirelessGoPro instance")
-            return None
-
-        if self._resolution not in ALLOWED_RESOLUTIONS:
-            log.warning("Resolution %d not in allowed set, defaulting to 1080p", self._resolution)
-            self._resolution = RES_1080
-
-        if self._fov not in ALLOWED_FOVS:
-            log.warning("FOV %d not in allowed set, defaulting to WIDE", self._fov)
-            self._fov = FOV_WIDE
-
-        log.info(
-            "Starting COHN webcam stream (res=%d, fov=%d, port=%d)",
-            self._resolution, self._fov, self._udp_port,
-        )
-
+    async def _open_at_known_or_new_address(self) -> None:
+        """Open the camera at its last address, or find where it moved to."""
         try:
-            from open_gopro.models.streaming import (
-                WebcamResolution,
-                WebcamFOV,
-                WebcamProtocol,
-                WebcamStatus,
-            )
-
-            # Handle IDLE state with reset workaround (same as USB)
-            try:
-                status_resp = await self._gopro.http_command.webcam_status()
-                if status_resp.ok and status_resp.data.status is not None:
-                    current = status_resp.data.status
-                    log.info("Current webcam status: %s", current)
-
-                    if current == WebcamStatus.IDLE:
-                        log.info("Camera in IDLE — performing reset workaround")
-                        await self._gopro.http_command.webcam_start()
-                        await asyncio.sleep(1.0)
-                        await self._gopro.http_command.webcam_stop()
-                        await asyncio.sleep(1.0)
-                    elif current in (
-                        WebcamStatus.HIGH_POWER_PREVIEW,
-                        WebcamStatus.LOW_POWER_PREVIEW,
-                    ):
-                        log.info("Camera already streaming — stopping first")
-                        await self._gopro.http_command.webcam_stop()
-                        await asyncio.sleep(1.0)
-            except Exception as e:
-                log.debug("Pre-start status check failed (continuing): %s", e)
-
-            # Map our int codes to open-gopro enums
-            res_enum = WebcamResolution(self._resolution)
-            fov_enum = WebcamFOV(self._fov)
-
-            # Send webcam_start
-            resp = await self._gopro.http_command.webcam_start(
-                resolution=res_enum,
-                fov=fov_enum,
-                port=self._udp_port,
-                protocol=WebcamProtocol.TS,
-            )
-
-            if not resp.ok:
-                log.error("webcam_start failed: %s", resp)
-                self._stats.last_error = f"webcam_start failed: {resp}"
-                return None
-
-            # Check for error in response data
-            if hasattr(resp.data, 'error') and resp.data.error is not None:
-                error_val = resp.data.error.value if hasattr(resp.data.error, 'value') else resp.data.error
-                if error_val != 0:
-                    log.error("webcam_start returned error: %s", resp.data.error)
-                    self._stats.last_error = f"webcam_start error: {resp.data.error}"
-                    return None
-
-            log.info("webcam_start sent successfully")
-
-            # Poll until camera is streaming
-            streaming = await self._poll_webcam_status()
-            if not streaming:
-                log.error("Webcam did not reach STREAMING state within timeout")
-                self._stats.last_error = "Webcam status timeout"
-                try:
-                    await self._gopro.http_command.webcam_stop()
-                except Exception:
-                    pass
-                return None
-
-            # Build stream info
-            width, height = _RES_DIMENSIONS.get(
-                self._resolution, (1920, 1080)
-            )
-            info = StreamInfo(
-                protocol="udp",
-                host="0.0.0.0",
-                port=self._udp_port,
-                width=width,
-                height=height,
-                fps=30,
-                codec="h264",
-            )
-            self._stream_info = info
-            self._set_state(TransportState.STREAMING)
-
-            # Start keep-alive background task
-            self._start_keepalive_task()
-
-            log.info("COHN preview stream started: udp://0.0.0.0:%d", self._udp_port)
-            return info
-
-        except asyncio.TimeoutError:
-            log.error("Stream start timed out after %ds", STREAM_START_TIMEOUT_S)
-            self._stats.last_error = "Stream start timeout"
-            return None
-        except Exception as e:
-            log.error("Failed to start COHN stream: %s", e, exc_info=True)
-            self._stats.last_error = str(e)
-            return None
-
-    async def stop_stream(self) -> None:
-        """Stop the MPEG-TS preview stream via the SDK."""
-        if self._state != TransportState.STREAMING:
+            await self._open_client(self._ip_address or "")
             return
+        except CameraHttpError as e:
+            # Only search when we hold a certificate: without one we could not
+            # tell our camera from an impostor and would hand it the password.
+            if e.credentials or "-----BEGIN" not in self._certificate:
+                raise
+            moved_to = await self._find_on_network()
+            if moved_to is None or moved_to == self._ip_address:
+                raise
+        log.info("Camera moved from %s to %s", self._ip_address, moved_to)
+        await self._open_client(moved_to)
+        self._ip_address = moved_to
 
-        log.info("Stopping COHN webcam stream")
-        self._stop_keepalive_task()
+    async def _open_client(self, address: str) -> None:
+        host, _, port = address.partition(":")
+        await self._close_client()
+        self._gopro = CameraHttpClient(
+            host,
+            int(port) if port else COHN_HTTPS_PORT,
+            username=self._username,
+            password=self._password,
+            certificate=self._certificate,
+            https=True,
+        )
+        await self._gopro.open()
 
-        if self._gopro is not None:
+    async def _close_client(self) -> None:
+        """Close a connection left over from an earlier attempt."""
+        client, self._gopro = self._gopro, None
+        if client is not None:
             try:
-                await self._gopro.http_command.webcam_stop()
+                await client.close()
             except Exception as e:
-                log.warning("Error stopping webcam: %s", e)
+                log.debug("Error closing previous connection: %s", e)
 
-            try:
-                await self._gopro.http_command.webcam_exit()
-            except Exception as e:
-                log.warning("Error exiting webcam: %s", e)
+    @staticmethod
+    async def _find_on_network() -> str | None:
+        """Return the address of a GoPro announcing itself on the network."""
+        return await find_gopro_on_network(MDNS_TIMEOUT_S)
 
-        self._stream_info = None
-        self._set_state(TransportState.CONNECTED)
-        log.info("COHN webcam stream stopped")
+    def _on_request_error(self, exc: Exception) -> None:
+        if self._is_credential_error(exc):
+            self._mark_credentials_invalid()
 
-    async def disconnect(self) -> None:
-        """Close the WirelessGoPro connection and clean up."""
-        if self._state == TransportState.STREAMING:
-            await self.stop_stream()
-
-        self._stop_keepalive_task()
-
-        if self._gopro is not None:
-            try:
-                await self._gopro.close()
-            except Exception as e:
-                log.warning("Error closing WirelessGoPro: %s", e)
-            self._gopro = None
-
-        self._stream_info = None
-        self._update_uptime()
-        self._set_state(TransportState.DISCONNECTED)
-        log.info("COHN transport disconnected")
-
-    async def keep_alive(self) -> bool:
-        """Send a keep-alive ping via webcam_status.
-
-        Uses the SDK's webcam_status command as a lightweight ping that
-        also lets us detect if the camera dropped the stream.
-        """
-        if not self.is_connected or self._gopro is None:
-            return False
-
-        try:
-            resp = await self._gopro.http_command.webcam_status()
-            self._stats.keepalives_sent += 1
-
-            if resp.ok:
-                return True
-            else:
-                log.warning("Keep-alive got non-OK response: %s", resp)
-                self._stats.keepalives_failed += 1
-                return False
-
-        except asyncio.TimeoutError:
-            log.warning("Keep-alive timed out")
-            self._stats.keepalives_failed += 1
-            self._stats.last_error = "Keep-alive timeout"
-            return False
-        except Exception as e:
-            log.warning("Keep-alive failed: %s", e)
-            self._stats.keepalives_failed += 1
-            self._stats.last_error = str(e)
-            return False
-
-    async def health_check(self) -> bool:
-        """Check if the camera connection is healthy.
-
-        Verifies webcam status and, if streaming, confirms the camera
-        reports an active preview state.
-        """
-        if not self.is_connected or self._gopro is None:
-            return False
-
-        try:
-            resp = await self._gopro.http_command.webcam_status()
-            if not resp.ok:
-                return False
-
-            # If we think we're streaming, verify camera agrees
-            if self._state == TransportState.STREAMING:
-                if resp.data.status is not None:
-                    status_val = (
-                        resp.data.status.value
-                        if hasattr(resp.data.status, 'value')
-                        else resp.data.status
-                    )
-                    # HIGH_POWER_PREVIEW = 2, LOW_POWER_PREVIEW = 3
-                    if status_val not in (2, 3):
-                        log.warning(
-                            "Health check: expected streaming but camera reports %s",
-                            resp.data.status,
-                        )
-                        return False
-
-            return True
-
-        except Exception as e:
-            log.warning("Health check failed: %s", e)
-            if self._is_credential_error(e):
-                self._mark_credentials_invalid()
-            return False
+    def set_credentials(
+        self, ip_address: str, username: str, password: str, certificate: str = "",
+    ) -> None:
+        """Use new credentials from the next connection attempt on."""
+        self._ip_address = ip_address
+        self._username = username
+        self._password = password
+        self._certificate = certificate
+        self._credentials_invalid = False
 
     # ------------------------------------------------------------------
     # Public configuration
     # ------------------------------------------------------------------
 
     @property
-    def gopro_handle(self) -> Any:
-        return self._gopro
-
-    @property
     def ip_address(self) -> str | None:
         return self._ip_address
-
-    @property
-    def udp_port(self) -> int:
-        return self._udp_port
-
-    @property
-    def resolution(self) -> int:
-        return self._resolution
-
-    @resolution.setter
-    def resolution(self, value: int) -> None:
-        if value not in ALLOWED_RESOLUTIONS:
-            raise ValueError(f"Resolution {value} not allowed. Use one of {ALLOWED_RESOLUTIONS}")
-        self._resolution = value
-
-    @property
-    def fov(self) -> int:
-        return self._fov
-
-    @fov.setter
-    def fov(self, value: int) -> None:
-        if value not in ALLOWED_FOVS:
-            raise ValueError(f"FOV {value} not allowed. Use one of {ALLOWED_FOVS}")
-        self._fov = value
 
     @property
     def username(self) -> str:
@@ -659,66 +311,6 @@ class COHNTransport(Transport):
             await inner.aclose()
 
     # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
-
-    async def _poll_webcam_status(self) -> bool:
-        """Poll webcam_status until camera reports HIGH_POWER_PREVIEW or timeout.
-
-        Returns True if the camera reached streaming state.
-        """
-        if self._gopro is None:
-            return False
-
-        deadline = time.monotonic() + WEBCAM_STATUS_POLL_MAX_S
-        while time.monotonic() < deadline:
-            try:
-                resp = await self._gopro.http_command.webcam_status()
-                if resp.ok and resp.data.status is not None:
-                    status_val = (
-                        resp.data.status.value
-                        if hasattr(resp.data.status, 'value')
-                        else resp.data.status
-                    )
-                    log.debug("Webcam status poll: %s (raw=%s)", resp.data.status, status_val)
-                    # HIGH_POWER_PREVIEW = 2, LOW_POWER_PREVIEW = 3
-                    if status_val in (2, 3):
-                        return True
-            except Exception as e:
-                log.debug("Status poll error: %s", e)
-
-            await asyncio.sleep(WEBCAM_STATUS_POLL_INTERVAL_S)
-
-        return False
-
-    def _start_keepalive_task(self) -> None:
-        """Start background keep-alive pinging."""
-        self._stop_keepalive_task()
-
-        async def _keepalive_loop() -> None:
-            while True:
-                await asyncio.sleep(self._keepalive_interval)
-                if not self.is_connected:
-                    break
-                ok = await self.keep_alive()
-                if not ok:
-                    log.warning("COHN keep-alive failed — camera may be unreachable")
-
-        self._keepalive_task = asyncio.ensure_future(_keepalive_loop())
-
-    def _stop_keepalive_task(self) -> None:
-        """Cancel the background keep-alive task."""
-        if self._keepalive_task is not None and not self._keepalive_task.done():
-            self._keepalive_task.cancel()
-            self._keepalive_task = None
-
-    def _update_uptime(self) -> None:
-        """Update connection uptime in stats."""
-        if self._connected_at > 0:
-            self._stats.connection_uptime_s = time.monotonic() - self._connected_at
-            self._connected_at = 0.0
-
-    # ------------------------------------------------------------------
     # Credential error detection
     # ------------------------------------------------------------------
 
@@ -784,3 +376,47 @@ class COHNTransport(Transport):
         self._username = username
         self._password = password
         log.debug("Injected COHN credentials")
+
+
+async def find_gopro_on_network(timeout: float) -> str | None:
+    """Return the IP address of the first GoPro found by mDNS, or None."""
+    try:
+        from zeroconf import ServiceBrowser, Zeroconf
+    except ImportError:
+        return None
+
+    loop = asyncio.get_running_loop()
+    found: asyncio.Future[str] = loop.create_future()
+
+    def _resolve(address: str) -> None:
+        if not found.done():
+            found.set_result(address)
+
+    class _Listener:
+        def add_service(self, zc: Any, type_: str, name: str) -> None:
+            info = zc.get_service_info(type_, name)
+            for address in info.parsed_addresses() if info else ():
+                if "." in address:
+                    log.info("mDNS: found GoPro at %s (%s)", address, name)
+                    loop.call_soon_threadsafe(_resolve, address)
+                    return
+
+        def remove_service(self, *args: Any) -> None:
+            pass
+
+        def update_service(self, *args: Any) -> None:
+            pass
+
+    zc = None
+    try:
+        zc = await asyncio.to_thread(Zeroconf)
+        ServiceBrowser(zc, "_gopro-web._tcp.local.", _Listener())
+        return await asyncio.wait_for(found, timeout)
+    except asyncio.TimeoutError:
+        return None
+    except OSError as e:
+        log.debug("mDNS search failed: %s", e)
+        return None
+    finally:
+        if zc is not None:
+            await asyncio.to_thread(zc.close)

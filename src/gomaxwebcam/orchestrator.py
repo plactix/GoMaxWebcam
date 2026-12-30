@@ -56,8 +56,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+import socket
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator, Optional
+from typing import Any, AsyncGenerator, Coroutine, Optional
 
 from fastapi import FastAPI
 
@@ -66,7 +67,7 @@ from gomaxwebcam.dashboard.status_tracker import CameraStatusTracker
 from gomaxwebcam.events import EventBus, cohn_reprovision_event
 from gomaxwebcam.pipeline.frame_pipeline import FramePipeline, PipelineConfig
 from gomaxwebcam.transport.base import Transport
-from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore
+from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore, StoredCOHNCredentials
 from gomaxwebcam.transport_manager import TransportManager
 
 log = logging.getLogger("gomaxwebcam.orchestrator")
@@ -112,6 +113,15 @@ class AppOrchestrator:
 
         # Background COHN reconnection task (eager startup)
         self._cohn_reconnect_task: Optional[asyncio.Task] = None
+
+        self._connect_task: Optional[asyncio.Task] = None
+        self._watchdog_task: Optional[asyncio.Task] = None
+        self._background: set[asyncio.Task] = set()
+
+        #: Seconds without a frame before the picture counts as lost.
+        self.frame_timeout_s: float = 5.0
+        #: The same for a stream that has not delivered any picture yet
+        self.first_frame_timeout_s = 2.5
 
     # ------------------------------------------------------------------
     # Properties
@@ -205,7 +215,8 @@ class AppOrchestrator:
         @asynccontextmanager
         async def _lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             log.info("FastAPI lifespan: starting AppOrchestrator...")
-            await self.start()
+            # The dashboard must be reachable right away, camera or not.
+            await self.start(wait_for_camera=False)
             try:
                 yield
             finally:
@@ -227,10 +238,9 @@ class AppOrchestrator:
 
         self._app = app
         log.info(
-            "Dashboard created (host=%s, port=%d, token=%s...)",
+            "Dashboard created (host=%s, port=%d)",
             host,
             port,
-            self._auth_token[:8],
         )
         return app
 
@@ -238,7 +248,7 @@ class AppOrchestrator:
     # Lifecycle
     # ------------------------------------------------------------------
 
-    async def start(self) -> None:
+    async def start(self, wait_for_camera: bool = True) -> None:
         """Start all components in dependency order.
 
         Startup sequence:
@@ -247,6 +257,10 @@ class AppOrchestrator:
           3. Start CameraManager (begins SSE polling tasks)
           4. Start CameraStatusTracker (if provided)
           5. Start TransportManager (discovers and connects first transport)
+
+        Args:
+            wait_for_camera: Return only after the first connection attempt.
+                When False that attempt runs in the background.
 
         Raises:
             RuntimeError: If the orchestrator is already running.
@@ -270,22 +284,39 @@ class AppOrchestrator:
 
         # Step 4: Start StatusTracker
         if self._status_tracker is not None:
+            attach = getattr(self._status_tracker, "set_sources", None)
+            if attach is not None:
+                attach(self._transport_manager, self._camera_manager)
             await self._status_tracker.start(poll_interval=1.0)
 
         # Step 5: Start TransportManager (attempts first transport connection)
-        await self._transport_manager.start()
-
         self._running = True
+        self._watchdog_task = asyncio.create_task(self._watchdog_loop(), name="video-watchdog")
+        if not wait_for_camera:
+            self._connect_task = asyncio.create_task(self._connect(), name="first-connect")
+            return
+        await self._transport_manager.start()
         log.info("AppOrchestrator started")
 
         # Step 6: Eager COHN background reconnection (non-blocking)
         # If cached COHN credentials exist, attempt to pre-warm the
         # COHN transport connection in the background so it's ready
         # for fast failover if USB drops.
+        self._start_eager_cohn()
+
+    def _start_eager_cohn(self) -> None:
         self._cohn_reconnect_task = asyncio.create_task(
             self._try_eager_cohn_reconnect(),
             name="eager-cohn-reconnect",
         )
+
+    async def _connect(self) -> None:
+        """First connection attempt, run in the background."""
+        try:
+            await self._transport_manager.start()
+            self._start_eager_cohn()
+        except Exception:
+            log.exception("First connection attempt failed")
 
     async def stop(self) -> None:
         """Stop all components in reverse dependency order.
@@ -306,6 +337,17 @@ class AppOrchestrator:
 
         log.info("AppOrchestrator stopping...")
         self._running = False
+
+        try:
+            await self._transport_manager.finish_starting()
+        except Exception:
+            log.exception("Error waiting for the camera")
+
+        for task in (self._connect_task, self._watchdog_task, *self._background):
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self._connect_task = self._watchdog_task = None
 
         # Cancel eager COHN reconnect if still running
         if self._cohn_reconnect_task is not None and not self._cohn_reconnect_task.done():
@@ -395,6 +437,131 @@ class AppOrchestrator:
         self._shutdown = True
 
         log.info("AppOrchestrator shutdown complete")
+
+    # ------------------------------------------------------------------
+    # Settings that take effect while running
+    # ------------------------------------------------------------------
+
+    async def set_resolution(self, resolution: str) -> bool:
+        """Switch the camera to "1080p", "720p" or "480p"."""
+        from gomaxwebcam.config import VideoSection
+        return await self.apply_video(resolution=VideoSection(resolution=resolution).resolution_code())
+
+    async def set_fov(self, fov: str) -> bool:
+        """Switch the field of view ("wide", "linear", "narrow", "superview")."""
+        from gomaxwebcam.config import VideoSection
+        return await self.apply_video(fov=VideoSection(fov=fov).fov_code())
+
+    async def set_running(self, running: bool) -> None:
+        """Turn the webcam on or off without quitting.
+
+        Off takes the camera out of webcam mode, so it cools down and charges,
+        and releases the virtual camera.
+        """
+        if running:
+            self.run_in_background(self._transport_manager.reconnect(), "turn-on")
+            return
+        await self._transport_manager.suspend()
+        pipeline, self._pipeline = self._pipeline, None
+        if pipeline is not None:
+            await pipeline.stop()
+        self._camera_manager.set_pipeline(None)
+        if self._status_tracker is not None:
+            self._status_tracker.set_pipeline(None)
+
+    async def apply_video(
+        self, resolution: Optional[int] = None, fov: Optional[int] = None,
+    ) -> bool:
+        """Use new camera codes, restarting the stream if one is running.
+
+        Returns False only if a running stream did not come back.
+        """
+        for transport in self._transport_manager.registered_transports.values():
+            configure = getattr(transport, "configure_stream", None)
+            if configure is not None:
+                configure(resolution=resolution, fov=fov)
+        active = self._transport_manager.active_transport
+        if active is None or not active.is_streaming:
+            return True
+        return await self._transport_manager.restart_stream()
+
+    def use_cohn_credentials(self, creds: "StoredCOHNCredentials") -> None:
+        """Start using freshly set up Wi-Fi credentials without a restart."""
+        transport = self._transport_manager.registered_transports.get("COHN")
+        if transport is None:
+            return
+        transport.set_credentials(
+            creds.ip_address, creds.username, creds.password, creds.certificate,
+        )
+        if self._transport_manager.active_transport is None:
+            self.run_in_background(self._transport_manager.reconnect(), "connect-after-setup")
+
+    def run_in_background(self, coro: Coroutine[Any, Any, Any], name: str) -> None:
+        """Run a coroutine, keeping a reference until done and logging failures."""
+        async def _guarded() -> None:
+            try:
+                await coro
+            except Exception:
+                log.exception("Background task '%s' failed", name)
+
+        task = asyncio.create_task(_guarded(), name=name)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    # ------------------------------------------------------------------
+    # Video watchdog
+    # ------------------------------------------------------------------
+
+    async def _watchdog_loop(self) -> None:
+        """Bring the picture back when the camera answers but sends no video.
+
+        The connection health checks cannot see this case: it happens when the
+        camera leaves webcam mode by itself or video packets stop arriving.
+        """
+        restarts = 0
+        retry_at = 0.0
+        while True:
+            await asyncio.sleep(1.0)
+            pipeline = self._pipeline
+            active = self._transport_manager.active_transport
+            if pipeline is None or active is None or not active.is_streaming:
+                continue
+            silent_for = pipeline.seconds_without_video
+            if pipeline.last_error:  # Another program has the video port
+                limit = 0.0
+                self._use_free_video_port()
+            elif pipeline.waiting_for_first_frame:
+                # A HERO13 now and then reports a started stream and sends
+                # nothing. Give slower cameras more time with every attempt.
+                limit = min(self.first_frame_timeout_s * (1 + restarts), 15.0)
+            else:
+                limit = self.frame_timeout_s
+            if silent_for < limit:
+                if not pipeline.waiting_for_first_frame and silent_for < 1.0:
+                    restarts = 0
+                continue
+
+            pipeline.freeze()
+            now = asyncio.get_running_loop().time()
+            if now < retry_at:
+                continue
+            restarts += 1
+            log.warning("No video for %.0fs, restarting the stream", silent_for)
+            try:
+                await self._transport_manager.restart_stream()
+            except Exception:
+                log.exception("Restarting the stream failed")
+            pause = min(2.0 ** restarts, 60.0) if restarts > 2 else 0.0
+            retry_at = asyncio.get_running_loop().time() + pause
+
+    def _use_free_video_port(self) -> None:
+        """Have the camera send its video to a port nobody else uses."""
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(("0.0.0.0", 0))
+            port = probe.getsockname()[1]
+        log.info("Using video port %d instead", port)
+        for transport in self._transport_manager.registered_transports.values():
+            transport.udp_port = port
 
     # ------------------------------------------------------------------
     # Internal wiring
@@ -624,8 +791,12 @@ class AppOrchestrator:
                     "Eager COHN reconnect: found cached credentials for %s (ip=%s)",
                     creds.camera_serial, creds.ip_address,
                 )
-                cohn_transport._inject_credentials(creds.username, creds.password)
-                cohn_transport._inject_camera_ip(creds.ip_address)
+                cohn_transport.set_credentials(
+                    creds.ip_address, creds.username, creds.password, creds.certificate,
+                )
+
+            if self._transport_manager.active_transport is cohn_transport:
+                return  # Already streaming over Wi-Fi
 
             # Step 4: Pre-warm with discover + connect
             log.info("Eager COHN reconnect: attempting background connection...")

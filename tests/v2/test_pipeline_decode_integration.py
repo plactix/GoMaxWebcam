@@ -314,8 +314,8 @@ class TestPipelineStartFromStreamInfo:
                 result = await pipeline.start(info)
 
             assert result is True
-            assert pipeline.decoder.width == 1280
-            assert pipeline.decoder.height == 720
+            # Other apps always get one size; the decoder scales to it
+            assert (pipeline.decoder.width, pipeline.decoder.height) == (1920, 1080)
 
         run_async(_test())
 

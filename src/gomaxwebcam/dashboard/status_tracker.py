@@ -17,13 +17,18 @@ Thread safety:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
-from dataclasses import dataclass, field, asdict
-from typing import Optional, Any
-import json
+from dataclasses import asdict, dataclass
+from typing import Any, Optional
+
+from gomaxwebcam.config import VideoSection
 
 log = logging.getLogger("gomaxwebcam.dashboard.status")
+
+#: Seconds without a frame before the dashboard says the picture is missing
+NO_VIDEO_AFTER_S = 5.0
 
 
 @dataclass(frozen=True)
@@ -62,6 +67,19 @@ class CameraStatus:
     drop_rate: float = 0.0          # Fraction of frames dropped
     pipeline_health: str = "unknown" # HealthStatus: healthy/degraded/unhealthy/unknown
 
+    # What the user should know beyond the raw states
+    searching: bool = False              # Not connected, retrying by itself
+    camera_present: Optional[bool] = None  # GoPro on USB (None = unknown)
+    off: bool = False                    # The user turned the webcam off
+    paused: bool = False
+    hidden: bool = False
+    has_video: bool = True               # The stream has delivered a frame
+    no_video: bool = False               # Frames have been missing for a while
+    output_available: Optional[bool] = None  # A virtual camera is open
+    output_device: str = ""              # Its name in other apps
+    supported_resolutions: tuple[str, ...] = ()  # Empty = the camera did not say
+    supported_fovs: tuple[str, ...] = ()
+
     # Timestamp (monotonic, for change detection)
     timestamp: float = 0.0
 
@@ -72,26 +90,33 @@ class CameraStatus:
         ``camera_model_display`` fields so the frontend can display
         human-readable status text without additional translation logic.
         """
+        return json.dumps(self.to_dict(), default=str)
+
+    def to_dict(self) -> dict:
+        """All fields plus the texts shown in the dashboard."""
         from gomaxwebcam.dashboard.status_labels import (
             compute_status_info,
             friendly_camera_model,
         )
 
         data = asdict(self)
-
-        # Append friendly labels for the dashboard UI
-        labels = compute_status_info(
+        data.update(compute_status_info(
             self.connection_state,
             self.pipeline_state,
             self.last_error,
             self.is_frozen,
-        )
-        data.update(labels)  # state_label, state_hint, ui_state
-
-        # Friendly camera model display (e.g. "GoPro@1.2.3.4" → "GoPro (1.2.3.4)")
+            camera_present=self.camera_present,
+            searching=self.searching,
+            off=self.off,
+            paused=self.paused,
+            hidden=self.hidden,
+            has_video=self.has_video,
+            no_video=self.no_video,
+            output_available=self.output_available,
+            output_device=self.output_device,
+        ))
         data["camera_model_display"] = friendly_camera_model(self.camera_model)
-
-        return json.dumps(data, default=str)
+        return data
 
     def has_changed(self, other: CameraStatus) -> bool:
         """Check if status has meaningfully changed (ignoring timestamp)."""
@@ -101,6 +126,14 @@ class CameraStatus:
         d1.pop("timestamp", None)
         d2.pop("timestamp", None)
         return d1 != d2
+
+
+def _names(codes: dict[str, int], transport: Any, attribute: str) -> tuple[str, ...]:
+    """The setting names the camera supports; empty when it did not say."""
+    supported = getattr(transport, attribute, None)
+    if not isinstance(supported, list):
+        return ()
+    return tuple(name for name, code in codes.items() if code in supported)
 
 
 class CameraStatusTracker:
@@ -133,12 +166,19 @@ class CameraStatusTracker:
         self._poll_task: Optional[asyncio.Task] = None
         self._battery_level: int = -1
         self._running = False
+        self._manager: Any = None
+        self._camera_manager: Any = None
 
     # -- Configuration --
 
     def set_transport(self, transport: Any) -> None:
         """Set the active transport for status polling."""
         self._transport = transport
+
+    def set_sources(self, transport_manager: Any, camera_manager: Any) -> None:
+        """Follow the managers, so the status is right between connections too."""
+        self._manager = transport_manager
+        self._camera_manager = camera_manager
 
     def set_pipeline(self, pipeline: Any) -> None:
         """Set the active pipeline for status polling."""
@@ -259,10 +299,32 @@ class CameraStatusTracker:
         keepalives_failed = 0
         last_error = ""
 
+        searching = off = False
+        camera_present = None
+        resolutions: tuple[str, ...] = ()
+        fovs: tuple[str, ...] = ()
+        manager_state = getattr(getattr(self._manager, "state", None), "name", "")
+        if manager_state:
+            searching = manager_state in ("IDLE", "RECOVERING", "FAILING_OVER")
+            camera_present = self._manager.camera_present
+            off = getattr(self._manager, "suspended", False) is True
+            active = self._manager.active_transport
+            if active is not None:
+                self._transport = active
+            else:
+                self._transport = None
+                usb = self._manager.registered_transports.get("USB")
+                if usb is not None:
+                    if camera_present is None and getattr(usb, "camera_ip", None):
+                        camera_present = True
+                    last_error = usb.stats.last_error or "" if camera_present else ""
+
         if self._transport is not None:
             transport_type = getattr(self._transport, "name", "unknown")
             state = getattr(self._transport, "state", None)
             connection_state = state.name if state else "UNKNOWN"
+            resolutions = _names(VideoSection._RESOLUTION_CODES, self._transport, "supported_resolutions")
+            fovs = _names(VideoSection._FOV_CODES, self._transport, "supported_fovs")
             stats = getattr(self._transport, "stats", None)
             if stats:
                 camera_model = getattr(stats, "camera_model", "") or ""
@@ -283,11 +345,33 @@ class CameraStatusTracker:
         avg_jitter_ms = 0.0
         drop_rate = 0.0
         pipeline_health = "unknown"
+        battery_level = self._battery_level
+        if self._camera_manager is not None and self._transport is not None:
+            level = getattr(self._camera_manager, "battery_level", -1)
+            battery_level = level if isinstance(level, int) else -1
+        paused = hidden = no_video = False
+        has_video = True
+        output_available: Optional[bool] = None
+        output_device = ""
 
         if self._pipeline is not None:
             p_state = getattr(self._pipeline, "state", None)
             pipeline_state = p_state.name if p_state else "UNKNOWN"
             is_frozen = getattr(self._pipeline, "is_frozen", False)
+
+            paused = getattr(self._pipeline, "is_paused", False) is True
+            hidden = getattr(self._pipeline, "is_hidden", False) is True
+            has_video = getattr(self._pipeline, "has_video", True) is not False
+            silent = getattr(self._pipeline, "seconds_without_video", 0.0)
+            if isinstance(silent, (int, float)):
+                no_video = silent >= NO_VIDEO_AFTER_S
+            problem = getattr(self._pipeline, "last_error", "")
+            if no_video and isinstance(problem, str) and problem:
+                last_error = problem
+            available = getattr(self._pipeline, "output_available", None)
+            output_available = available if isinstance(available, bool) else None
+            device = getattr(self._pipeline, "output_device", "")
+            output_device = device if isinstance(device, str) else ""
 
             get_stats = getattr(self._pipeline, "get_stats", None)
             if get_stats:
@@ -312,7 +396,7 @@ class CameraStatusTracker:
             connection_state=connection_state,
             camera_model=camera_model,
             camera_serial=camera_serial,
-            battery_level=self._battery_level,
+            battery_level=battery_level,
             pipeline_state=pipeline_state,
             is_frozen=is_frozen,
             decoder_fps=round(decoder_fps, 1),
@@ -328,6 +412,17 @@ class CameraStatusTracker:
             avg_jitter_ms=round(avg_jitter_ms, 2),
             drop_rate=round(drop_rate, 4),
             pipeline_health=pipeline_health,
+            searching=searching,
+            off=off,
+            camera_present=camera_present,
+            paused=paused,
+            hidden=hidden,
+            has_video=has_video,
+            no_video=no_video,
+            output_available=output_available,
+            output_device=output_device,
+            supported_resolutions=resolutions,
+            supported_fovs=fovs,
             timestamp=time.monotonic(),
         )
 

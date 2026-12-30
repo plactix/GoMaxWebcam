@@ -31,11 +31,11 @@ from typing import Any, Optional
 import aiohttp
 
 from gomaxwebcam.transport.base import (
+    StreamInfo,
     Transport,
     TransportState,
-    StreamInfo,
 )
-from gomaxwebcam.transport.wifi_manager import WiFiManager, WiFiNetwork
+from gomaxwebcam.transport.wifi_manager import WiFiManager
 
 log = logging.getLogger("gomaxwebcam.transport.wifi_ap")
 

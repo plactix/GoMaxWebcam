@@ -21,20 +21,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from gomaxwebcam.ble.uuids import (
-    GOPRO_SERVICE_UUID,
     COMMAND_REQUEST_UUID,
     COMMAND_RESPONSE_UUID,
-    SETTINGS_REQUEST_UUID,
-    SETTINGS_RESPONSE_UUID,
-    QUERY_REQUEST_UUID,
-    QUERY_RESPONSE_UUID,
     NETWORK_MGMT_REQUEST_UUID,
     NETWORK_MGMT_RESPONSE_UUID,
-    WIFI_AP_SSID_UUID,
+    QUERY_REQUEST_UUID,
+    QUERY_RESPONSE_UUID,
+    SETTINGS_REQUEST_UUID,
+    SETTINGS_RESPONSE_UUID,
     WIFI_AP_PASSWORD_UUID,
+    WIFI_AP_SSID_UUID,
 )
 
 log = logging.getLogger("gomaxwebcam.ble.gatt_client")

@@ -181,7 +181,8 @@ class TestStartup:
         ok = await manager.start()
 
         assert ok is False
-        assert manager.state == ManagerState.IDLE
+        assert manager.state == ManagerState.RECOVERING  # Keeps trying
+        await manager.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -824,7 +825,10 @@ class TestUSBFailBack:
              patch.object(mgr, "_check_usb_presence", new_callable=AsyncMock, return_value=mock_device):
             mgr._stop_usb_poll()
             mgr._start_usb_poll()
-            await asyncio.sleep(1.0)
+            for _ in range(100):
+                if mgr.active_transport_name == "USB":
+                    break
+                await asyncio.sleep(0.05)
 
         # Should eventually succeed
         assert mgr.active_transport_name == "USB"

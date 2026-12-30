@@ -55,21 +55,20 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Optional
 
 from gomaxwebcam.events import (
-    EventBus,
     Event,
-    EventType,
-    connection_event,
-    transport_event,
+    EventBus,
     battery_event,
-    pipeline_event,
+    connection_event,
     error_event,
+    pipeline_event,
     status_event,
+    transport_event,
 )
-from gomaxwebcam.transport.base import Transport, TransportState, TransportStats
-from gomaxwebcam.pipeline.frame_pipeline import FramePipeline, PipelineState, PipelineStats
+from gomaxwebcam.pipeline.frame_pipeline import FramePipeline, PipelineState
+from gomaxwebcam.transport.base import Transport, TransportState
 
 log = logging.getLogger("gomaxwebcam.camera_manager")
 
@@ -363,7 +362,10 @@ class CameraManager:
         """
         while self._running:
             try:
-                await asyncio.sleep(self._config.battery_poll_interval)
+                # Ask soon after connecting, then only now and then
+                known = self._battery_level >= 0
+                interval = self._config.battery_poll_interval
+                await asyncio.sleep(interval if known else min(interval, 2.0))
 
                 level = await self._query_battery()
                 if level is not None and level != self._battery_level:
@@ -387,56 +389,11 @@ class CameraManager:
             return None
 
         try:
-            # For USB transport: try open-gopro SDK status query
-            gopro = getattr(self._transport, "_gopro", None)
-            if gopro is not None:
-                # Try the SDK's status accessor for battery level
-                # open-gopro uses StatusId.INT_BATT_PER for battery percentage
-                try:
-                    from open_gopro import constants
-                    batt = await asyncio.wait_for(
-                        gopro.ble_status.int_batt_per.get_value(),
-                        timeout=5.0,
-                    )
-                    if isinstance(batt, int):
-                        return batt
-                except (ImportError, AttributeError, asyncio.TimeoutError):
-                    pass
-
-                # Fallback: try HTTP status endpoint
-                try:
-                    resp = await asyncio.wait_for(
-                        gopro.http_command.get_camera_state(),
-                        timeout=5.0,
-                    )
-                    if resp.ok and hasattr(resp.data, 'status'):
-                        # Battery percentage is status ID 70
-                        batt_pct = getattr(resp.data.status, 'int_batt_per', None)
-                        if batt_pct is not None:
-                            return int(batt_pct)
-                except (AttributeError, asyncio.TimeoutError):
-                    pass
-
-            # For WiFi AP transport: try HTTP status endpoint
-            session = getattr(self._transport, "_session", None)
-            base_url = getattr(self._transport, "_base_url", None)
-            if session is not None and base_url is not None:
-                try:
-                    import aiohttp
-                    url = f"{base_url}/gopro/camera/state"
-                    async with session.get(
-                        url,
-                        timeout=aiohttp.ClientTimeout(total=5.0),
-                    ) as resp:
-                        if resp.status == 200:
-                            data = await resp.json(content_type=None)
-                            # Battery percentage is in status dict under key "70"
-                            status_dict = data.get("status", {})
-                            batt = status_dict.get("70") or status_dict.get(70)
-                            if batt is not None:
-                                return int(batt)
-                except (ImportError, Exception):
-                    pass
+            request = getattr(getattr(self._transport, "_gopro", None), "request", None)
+            if asyncio.iscoroutinefunction(request):
+                resp = await request("/gopro/camera/state")
+                level = resp.json().get("status", {}).get("70")  # Battery percentage
+                return level if isinstance(level, int) else None
 
         except Exception:
             log.debug("Battery query failed", exc_info=True)

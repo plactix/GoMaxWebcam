@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GoMaxWebcam</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%2322c55e'/%3E%3C/svg%3E">
 
 <!-- Bundled locally — zero CDN requests -->
 <link rel="stylesheet" href="/static/pico.min.css">
@@ -20,7 +21,7 @@
   --gp-border:    #252a33;
   --gp-border-hi: #3a4050;
   --gp-text:      #e4e7ec;
-  --gp-muted:     #7c8594;
+  --gp-muted:     #98a1b0;
   --gp-blue:      #0d6efd;
   --gp-green:     #22c55e;
   --gp-yellow:    #eab308;
@@ -60,7 +61,7 @@ html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: 
   width: 10px; height: 10px; border-radius: 50%; background: var(--gp-accent);
   flex-shrink: 0;
 }
-.sidebar-nav { flex: 1; padding: 12px 10px; display: flex; flex-direction: column; gap: 2px; }
+.sidebar-nav { flex: 1; padding: 12px 10px; display: flex; flex-direction: column; justify-content: flex-start; gap: 2px; }
 .sidebar-nav a {
   display: flex; align-items: center; gap: 10px;
   padding: 10px 14px; border-radius: 8px;
@@ -436,11 +437,68 @@ html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: 
 .tip.tip-left .tip-text { left: auto; right: 0; transform: none; }
 .tip.tip-left .tip-text::after { left: auto; right: 12px; transform: none; }
 
-/* ── Responsive ── */
+.record-btn {
+  width: 64px; height: 64px; padding: 0; margin: 0; border-radius: 50%; flex-shrink: 0;
+  border: 3px solid var(--gp-red); background: transparent;
+  display: flex; align-items: center; justify-content: center;
+}
+.record-btn span { width: 40px; height: 40px; border-radius: 50%; background: var(--gp-red); }
+.record-btn.recording { box-shadow: 0 0 12px var(--gp-red); }
+.record-btn.recording span { width: 24px; height: 24px; border-radius: 4px; }
+
+/* Overview: live picture and the controls beside it */
+.live-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(240px, 1fr); gap: 16px; align-items: start; }
+.live-view {
+  position: relative; background: #000; border-radius: 12px; overflow: hidden;
+  border: 1px solid var(--gp-border); aspect-ratio: 16 / 9;
+  display: flex; align-items: center; justify-content: center;
+}
+.live-view img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.live-badge {
+  position: absolute; top: 12px; left: 12px; padding: 3px 10px; border-radius: 6px;
+  background: rgba(0,0,0,0.65); font-size: 0.75rem; font-weight: 700;
+}
+.steps { margin: 0; padding-left: 20px; line-height: 1.7; font-size: 0.92rem; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.muted { color: var(--gp-muted); font-size: 0.85rem; }
+.test-step { display: flex; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--gp-border); font-size: 0.9rem; }
+.test-step:last-child { border-bottom: none; }
+.test-mark { width: 62px; flex-shrink: 0; font-weight: 700; font-size: 0.8rem; padding-top: 1px; }
+.test-mark.pass { color: var(--gp-green); }
+.test-mark.fail { color: var(--gp-red); }
+.test-mark.skipped, .test-mark.wait { color: var(--gp-muted); }
+.test-mark.run { color: var(--gp-accent); }
+.choice { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 6px 0 18px; }
+.choice label { display: inline-flex; align-items: center; gap: 7px; font-size: 0.9rem; cursor: pointer; margin: 0; }
+.choice input { margin: 0; border-color: var(--gp-muted); }
+.choice input:checked { background-color: var(--gp-accent); border-color: var(--gp-accent); }
+textarea.box, input.box, select.box {
+  width: 100%; padding: 10px 12px; border-radius: 8px; font-size: 0.9rem; margin: 0;
+  background: var(--gp-surface); border: 1px solid var(--gp-border); color: var(--gp-text); height: auto;
+}
+.report-text {
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow-y: auto; margin: 0;
+  background: var(--gp-surface); border: 1px solid var(--gp-border); border-radius: 8px;
+  padding: 14px; font-size: 0.8rem; line-height: 1.5; color: var(--gp-text);
+}
+:focus-visible { outline: 2px solid var(--gp-accent); outline-offset: 2px; }
+
+.form-group select, select.box {
+  appearance: none; padding-right: 34px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2398a1b0' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 10px center; background-size: 16px;
+}
+
+/* Responsive */
+@media (max-width: 900px) { .live-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 768px) {
   .sidebar { width: 60px; }
   .sidebar-brand span:not(.brand-dot) { display: none; }
   .sidebar-nav a span:last-child { display: none; }
+  .sidebar-footer > *:not(.cam-indicator), .sidebar-footer .cam-indicator span:last-child { display: none; }
+  .sidebar-footer { font-size: 0; }
+  .page-header { flex-wrap: wrap; gap: 10px; }
+  .hero-status { flex-wrap: wrap; }
   .main-area { margin-left: 60px; padding: 16px; }
   .stat-grid { grid-template-columns: 1fr 1fr; }
   .form-row { grid-template-columns: 1fr; }
@@ -583,39 +641,43 @@ kbd.wide { padding: 2px 14px; }
      ═══════════════════════════════════════════ -->
 <aside class="sidebar">
   <div class="sidebar-brand">
-    <span class="brand-dot" :class="camState.connected ? 'cam-live' : 'cam-idle'" :title="camState.connected ? 'Camera connected' : 'Camera not connected'"></span>
+    <span class="brand-dot" :class="_camDotClass()" :title="camState.connected ? 'Camera connected' : 'Camera not connected'"></span>
     <span>GoMaxWebcam</span>
   </div>
   <nav class="sidebar-nav">
-    <a :class="{ active: page === 'home' }" @click="page = 'home'">
+    <a href="#" :class="{ active: page === 'home' }" @click.prevent="page = 'home'">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-4 0a1 1 0 01-1-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 01-1 1"/></svg>
       <span>Overview</span>
     </a>
-    <a :class="{ active: page === 'camera' }" @click="page = 'camera'; refreshCameraState(); loadPresets();">
+    <a href="#" :class="{ active: page === 'camera' }" @click.prevent="page = 'camera'; refreshCameraState(); loadPresets();">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>
       <span>Camera</span>
     </a>
-    <a :class="{ active: page === 'media' }" @click="page = 'media'; if(!mediaFiles.length) loadMediaList();">
+    <a href="#" :class="{ active: page === 'media' }" @click.prevent="page = 'media'; if(!mediaFiles.length) loadMediaList();">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="20" rx="2"/><circle cx="8" cy="14" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
       <span>Media</span>
     </a>
-    <a :class="{ active: page === 'setup' }" @click="page = 'setup'">
+    <a href="#" :class="{ active: page === 'setup' }" @click.prevent="page = 'setup'">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 16.1A5 5 0 015.9 20M2 12.05A9 9 0 019.95 20M2 8V6a2 2 0 012-2h16a2 2 0 012 2v12a2 2 0 01-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg>
-      <span>Connect</span>
+      <span>Wi&#8209;Fi setup</span>
     </a>
-    <a :class="{ active: page === 'settings' }" @click="page = 'settings'">
+    <a href="#" :class="{ active: page === 'settings' }" @click.prevent="page = 'settings'">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><circle cx="12" cy="12" r="3"/></svg>
       <span>Settings</span>
     </a>
-    <a :class="{ active: page === 'diagnostics' }" @click="page = 'diagnostics'">
+    <a href="#" :class="{ active: page === 'diagnostics' }" @click.prevent="page = 'diagnostics'">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
       <span>Advanced</span>
     </a>
+    <a href="#" :class="{ active: page === 'test' }" @click.prevent="openTest()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg>
+      <span>Help test</span>
+    </a>
   </nav>
   <div class="sidebar-footer">
-    v2.0 &middot; <span x-text="uptime">0s</span>
+    <span>v__APP_VERSION__ &middot; <span x-text="uptime">0s</span></span>
     <div class="cam-indicator" :title="camState.connected ? 'Connected to ' + (cameraInfo.model_name || 'GoPro') : 'Camera not reachable'">
-      <span class="cam-dot" :class="camState.connected ? 'cam-live' : 'cam-idle'"></span>
+      <span class="cam-dot" :class="_camDotClass()"></span>
       <span x-text="camState.connected ? (cameraInfo.model_name || 'GoPro') : 'No Camera'"></span>
     </div>
     <div class="sse-indicator" x-show="camState.connected" :title="'Battery: ' + camState.battery + '%'">
@@ -636,64 +698,203 @@ kbd.wide { padding: 2px 14px; }
 
   <!-- ══════════════ HOME / OVERVIEW PAGE ══════════════ -->
   <div class="page" :class="{ active: page === 'home' }">
-    <div class="page-header"><h2>Overview</h2></div>
+    <div class="page-header">
+      <h2>Overview</h2>
+      <button class="help-btn" title="Keyboard shortcuts (?)" @click="showShortcuts = true">?</button>
+    </div>
 
-    <!-- Big plain-English status banner -->
-    <div class="card" :style="'border-color:' + (status.state==='streaming' ? 'var(--gp-green)' : status.state==='error' ? 'var(--gp-red)' : 'var(--gp-border)')">
+    <!-- What is happening, and the one thing to do about it -->
+    <div class="card" role="status" :style="'border-color:' + (status.state==='streaming' ? 'var(--gp-green)' : status.state==='error' ? 'var(--gp-red)' : 'var(--gp-border)')">
       <div class="hero-status" style="margin:0;padding:4px 0;">
         <span class="big-dot" :class="status.state"></span>
-        <div style="flex:1;">
-          <div class="hero-label" x-text="status.state_label || 'Waiting for GoPro…'"></div>
-          <div style="color:var(--gp-muted);font-size:0.88rem;margin-top:4px;" x-text="status.hint || ''"></div>
+        <div style="flex:1;min-width:200px;">
+          <div class="hero-label" x-text="status.state_label"></div>
+          <div class="muted" style="font-size:0.92rem;margin-top:4px;" x-text="status.hint"></div>
         </div>
-        <button class="btn primary" @click="openPreview()" x-show="status.state==='streaming'" style="white-space:nowrap;">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-          See Live View
-        </button>
-        <button class="btn primary" @click="page='setup'" x-show="!camState.connected" style="white-space:nowrap;">
-          Connect a Camera
-        </button>
+        <button class="btn primary" x-show="status.output_available === false && driver.can_install" @click="installDriver()" :disabled="driver.busy"
+                x-text="driver.busy ? 'Waiting for Windows…' : 'Install virtual camera'"></button>
+        <a x-show="status.output_available === false && !driver.can_install" target="_blank" rel="noreferrer"
+           href="https://github.com/plactix/GoMaxWebcam/blob/v__APP_VERSION__/docs/INSTALL.md">How to install it</a>
+        <button class="btn primary" x-show="status.off" @click="setRunning(true)" :disabled="busy">Turn webcam on</button>
+        <button class="btn primary" x-show="status.paused && !status.off" @click="togglePause()">Resume</button>
+        <button class="btn primary" x-show="status.hidden && !status.off" @click="toggleVisibility()">Show picture</button>
+        <button class="btn" x-show="status.state === 'error' && sseConnected && !status.off" @click="reconnect()">Try again now</button>
       </div>
     </div>
 
-    <!-- Camera Info -->
-    <div class="card">
-      <div class="card-title">Camera</div>
-      <div class="stat-grid">
-        <div class="stat-item"><div class="stat-label">Model</div><div class="stat-value" x-text="cameraInfo.model_name || '--'"></div></div>
-        <div class="stat-item"><div class="stat-label">Firmware</div><div class="stat-value" x-text="cameraInfo.firmware_version || '--'"></div></div>
-        <div class="stat-item"><div class="stat-label">Serial</div><div class="stat-value" x-text="cameraInfo.serial_number || '--'"></div></div>
-        <div class="stat-item"><div class="stat-label">WiFi Name</div><div class="stat-value" x-text="cameraInfo.ap_ssid || '--'"></div></div>
-      </div>
+    <!-- Nothing connected yet -->
+    <div class="card" x-show="!status.transport && !status.off && sseConnected">
+      <div class="card-title">Get started</div>
+      <ol class="steps">
+        <li>Turn your GoPro on.</li>
+        <li>Connect it to this PC with a USB cable that carries data. Some cables only charge.</li>
+        <li>If nothing happens, open the camera's Preferences &gt; Connections &gt; USB Connection and choose <strong>GoPro Connect</strong>.</li>
+      </ol>
+      <p class="muted" style="margin:14px 0 0;">Nothing to press here: this page changes by itself once the camera is found.</p>
     </div>
 
-    <!-- Live Status -->
-    <div class="card">
-      <div class="card-title">Status</div>
-      <div class="stat-grid">
-        <div class="stat-item">
-          <div class="stat-label">Connection</div>
-          <div class="stat-value" style="display:flex;align-items:center;gap:6px;">
-            <span class="status-dot" :class="camState.connected ? 'streaming' : 'error'" style="margin:0;"></span>
-            <span x-text="camState.connected ? 'Connected' : 'Disconnected'"></span>
+    <div class="live-grid" x-show="status.transport">
+      <div>
+        <div class="live-view">
+          <img x-ref="liveImg" x-show="liveReady" alt="The picture other apps receive from your GoPro">
+          <span class="muted" x-show="!liveReady">Waiting for the first picture…</span>
+          <span class="live-badge" x-show="liveReady" x-text="status.hidden ? 'Hidden' : status.paused ? 'Paused' : status.state === 'streaming' ? 'Live' : 'Last picture'"></span>
+        </div>
+        <div class="actions" style="margin:12px 0 16px;">
+          <button class="btn" @click="togglePause()" x-text="status.paused ? 'Resume' : 'Pause'" title="Other apps keep a still picture (P)"></button>
+          <button class="btn" @click="toggleVisibility()" x-text="status.hidden ? 'Show picture' : 'Hide picture'" title="Other apps see black (V)"></button>
+          <button class="btn" @click="reconnect()" title="Start the connection again (R)">Reconnect</button>
+          <button class="btn" @click="setRunning(false)" :disabled="busy" title="Stops the camera's webcam mode so it can cool down and charge">Turn webcam off</button>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <div class="card-title">Picture</div>
+          <div class="form-group">
+            <label for="homeRes">Resolution</label>
+            <select id="homeRes" x-model="controls.resolution" @change="setResolution()" :disabled="busy">
+              <option value="1080p" :disabled="!offers('resolutions', '1080p')">1080p</option>
+              <option value="720p" :disabled="!offers('resolutions', '720p')">720p</option>
+              <option value="480p" :disabled="!offers('resolutions', '480p')" x-text="offers('resolutions', '480p') ? '480p' : '480p (not on this camera)'"></option>
+            </select>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label for="homeFov">Field of view</label>
+            <select id="homeFov" x-model="controls.fov" @change="setFov()" :disabled="busy">
+              <option value="wide" :disabled="!offers('fovs', 'wide')">Wide</option>
+              <option value="linear" :disabled="!offers('fovs', 'linear')">Linear (no fisheye)</option>
+              <option value="narrow" :disabled="!offers('fovs', 'narrow')">Narrow</option>
+              <option value="superview" :disabled="!offers('fovs', 'superview')">SuperView</option>
+            </select>
           </div>
         </div>
-        <div class="stat-item"><div class="stat-label">Battery</div><div class="stat-value" x-text="camState.battery >= 0 ? camState.battery + '%' : '--'"></div></div>
-        <div class="stat-item"><div class="stat-label">Storage</div><div class="stat-value" x-text="camState.remainingSpaceGb || '--'"></div></div>
-        <div class="stat-item"><div class="stat-label">Mode</div><div class="stat-value" x-text="camState.mode || '--'"></div></div>
-        <div class="stat-item"><div class="stat-label">Recording</div><div class="stat-value" :style="camState.encoding ? 'color:var(--gp-red)' : ''" x-text="camState.encoding ? 'Recording' : 'Idle'"></div></div>
-        <div class="stat-item"><div class="stat-label">Video Time Left</div><div class="stat-value" x-text="formatDuration(camState.remainingVideoTime)"></div></div>
+        <div class="card">
+          <div class="card-title">Camera</div>
+          <div class="stat-value" style="margin:0;" x-text="cameraInfo.model_name || 'GoPro'"></div>
+          <div class="muted" style="margin-top:6px;line-height:1.7;">
+            <div x-show="status.battery !== null">Battery <span x-text="status.battery + '%'"></span></div>
+            <div>Connection: <span x-text="transportLabel(status.transport)"></span></div>
+            <div x-show="cameraInfo.firmware_version">Firmware <span x-text="cameraInfo.firmware_version"></span></div>
+          </div>
+        </div>
       </div>
     </div>
 
-    <!-- Quick Actions -->
     <div class="card">
-      <div class="card-title">Quick Actions</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn primary" @click="openPreview()" :disabled="status.state!=='streaming'" title="Watch the live feed your apps are receiving">See Live View</button>
-        <button class="btn" @click="page='camera'; refreshCameraState(); loadPresets();">Control Camera</button>
-        <button class="btn" @click="page='media'; if(!mediaFiles.length) loadMediaList();">Browse Photos &amp; Videos</button>
-        <button class="btn" @click="page='setup'">Connect a Camera</button>
+      <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;">
+        <div style="flex:1;min-width:220px;">
+          <div style="font-weight:700;">Help test with your GoPro</div>
+          <div class="muted" style="margin-top:4px;">A guided check that takes about 5 minutes. It shows which cameras work, and nothing is sent unless you send it.</div>
+        </div>
+        <button class="btn" @click="openTest()">Start the test</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════ GUIDED CAMERA TEST ══════════════ -->
+  <div class="page" :class="{ active: page === 'test' }" style="max-width:820px;">
+    <div class="page-header"><h2>Help test with your GoPro</h2></div>
+
+    <!-- 1. Intro -->
+    <div x-show="test.view === 'intro'">
+      <div class="card">
+        <p style="margin-top:0;">This checks how your GoPro works as a webcam and writes a short report. Failures are just as useful as passes, so please finish even if something does not work.</p>
+        <p>It takes about 5 minutes. You will be asked to unplug the camera once. The picture will change while different settings are tried, so do not run it during a call.</p>
+        <div style="font-weight:700;margin-top:18px;">In the report</div>
+        <p class="muted">Camera model and firmware, GoMaxWebcam, Python and Windows versions, the name of the USB driver and virtual camera, the result and timing of every step, warnings from the app, and your answers.</p>
+        <div style="font-weight:700;">Never in the report</div>
+        <p class="muted">Pictures, camera serial number, Wi&#8209;Fi names or passwords, network addresses, your name, your computer's name, or file locations. Please keep personal details out of your comments too.</p>
+        <p><strong>Nothing is sent automatically.</strong> At the end you see the whole report and decide whether to email it.</p>
+        <button class="btn primary" @click="testStart()">Start</button>
+      </div>
+    </div>
+
+    <!-- 2. Checks -->
+    <div x-show="test.view === 'run'">
+      <div class="card" x-show="test.data.prompt" style="border-color:var(--gp-accent);" role="status">
+        <div style="font-size:1.05rem;font-weight:700;" x-text="test.data.prompt"></div>
+      </div>
+      <div class="card">
+        <template x-for="step in test.data.steps" :key="step.id">
+          <div class="test-step">
+            <span class="test-mark" :class="step.result || (step.id === test.data.current ? 'run' : 'wait')"
+                  x-text="step.result ? { pass: 'Passed', fail: 'Failed', skipped: 'Skipped' }[step.result] : step.id === test.data.current ? 'Testing' : ''"></span>
+            <div style="flex:1;min-width:0;">
+              <div style="font-weight:600;" x-text="step.title"></div>
+              <div class="muted" x-show="step.detail" x-text="step.detail" style="overflow-wrap:anywhere;"></div>
+              <div x-show="step.hint" x-text="step.hint" style="font-size:0.85rem;margin-top:4px;"></div>
+              <progress x-show="step.id === test.data.current" :value="test.data.progress" max="1" style="height:4px;margin:8px 0 0;"></progress>
+            </div>
+          </div>
+        </template>
+      </div>
+      <div class="actions">
+        <button class="btn" x-show="test.data.running" @click="testAction('skip')">Skip this step</button>
+        <button class="btn" x-show="test.data.running" @click="testCancel()">Stop the test</button>
+        <button class="btn primary" x-show="!test.data.running" @click="test.view = 'questions'">Continue</button>
+      </div>
+    </div>
+
+    <!-- 3. Questions -->
+    <div x-show="test.view === 'questions'">
+      <div class="card">
+        <div x-show="test.data.needs_model || test.model" style="margin-bottom:18px;">
+          <label for="testModel" style="font-weight:600;">Which GoPro do you have?</label>
+          <select id="testModel" class="box" x-model="test.model" style="margin-top:6px;">
+            <option value="">Choose a model</option>
+            <template x-for="m in test.models" :key="m"><option :value="m" x-text="m"></option></template>
+          </select>
+          <input class="box" x-show="test.model === 'Other'" x-model="test.otherModel" maxlength="40" placeholder="Model name" aria-label="Model name" style="margin-top:8px;">
+        </div>
+        <template x-for="q in testQuestions" :key="q.key">
+          <div>
+            <div style="font-weight:600;" x-text="q.text"></div>
+            <div class="choice">
+              <template x-for="o in q.options" :key="o[0]">
+                <label><input type="radio" :name="q.key" :value="o[0]" x-model="test.answers[q.key]"><span x-text="o[1]"></span></label>
+              </template>
+            </div>
+          </div>
+        </template>
+        <div style="font-weight:600;">Which apps did you try?</div>
+        <div class="choice">
+          <template x-for="a in ['Zoom', 'Google Meet', 'Microsoft Teams', 'OBS', 'Discord', 'Other']" :key="a">
+            <label><input type="checkbox" :value="a" x-model="test.answers.apps"><span x-text="a"></span></label>
+          </template>
+        </div>
+        <label for="testComments" style="font-weight:600;">Anything else? (optional)</label>
+        <textarea id="testComments" class="box" rows="3" maxlength="1000" x-model="test.answers.comments" style="margin-top:6px;"></textarea>
+      </div>
+      <div class="actions">
+        <button class="btn" @click="test.view = 'run'">Back</button>
+        <button class="btn primary" @click="testReport()">Show my report</button>
+      </div>
+    </div>
+
+    <!-- 4. Review and send -->
+    <div x-show="test.view === 'review'">
+      <div class="card">
+        <div style="font-weight:700;" x-text="test.report.subject"></div>
+        <p class="muted" style="margin:6px 0 12px;">This is everything the report contains. Nothing has been sent.</p>
+        <pre class="report-text" x-text="test.report.text" tabindex="0"></pre>
+        <label for="testComments2" style="font-weight:600;display:block;margin-top:16px;">Your comments</label>
+        <textarea id="testComments2" class="box" rows="2" maxlength="1000" x-model="test.answers.comments" @change="testReport()" style="margin-top:6px;"></textarea>
+      </div>
+      <div class="card">
+        <div class="actions">
+          <a class="btn primary" :href="test.report.mailto" style="text-decoration:none;">Open email</a>
+          <button class="btn" @click="copyText(test.report.text, 'Report copied')">Copy report</button>
+          <button class="btn" @click="testSave()">Save report file</button>
+        </div>
+        <p class="muted" style="margin:14px 0 0;">
+          No mail program? Send the copied report to <strong style="color:var(--gp-text);" x-text="test.report.address"></strong>
+          <button class="btn btn-sm" @click="copyText(test.report.address, 'Address copied')" style="margin-left:6px;">Copy address</button>
+        </p>
+      </div>
+      <div class="actions">
+        <button class="btn" @click="test.view = 'questions'">Back</button>
+        <button class="btn" @click="page = 'home'">Done</button>
+        <button class="btn" @click="test.view = 'intro'">Test another camera</button>
       </div>
     </div>
   </div>
@@ -717,9 +918,9 @@ kbd.wide { padding: 2px 14px; }
             </span>
           </label>
           <select x-model="controls.resolution" @change="setResolution()">
-            <option value="480p">480p &mdash; 16:9 30fps</option>
-            <option value="720p">720p &mdash; 16:9 30fps</option>
-            <option value="1080p">1080p &mdash; 16:9 30fps</option>
+            <option value="480p">480p</option>
+            <option value="720p">720p</option>
+            <option value="1080p">1080p</option>
           </select>
         </div>
         <div class="form-group">
@@ -744,32 +945,14 @@ kbd.wide { padding: 2px 14px; }
     <div class="card">
       <div class="card-title">
         <span class="tip">
-          Transport Priority
+          Connection Order
           <i class="tip-icon" tabindex="0">i</i>
-          <span class="tip-text">A "transport" is the connection method between your PC and GoPro. The app tries each one in order from top to bottom, automatically switching to the next if one fails. Green highlight = currently active.</span>
+          <span class="tip-text">The app tries each connection from top to bottom and switches to the next one if it fails. The green one is in use.</span>
         </span>
       </div>
       <p style="font-size:0.8rem;color:var(--gp-muted);margin:0 0 12px;">
-        Use the arrows to reorder. The first available transport will be used automatically.
+        The first connection that works is used. Use the arrows to change the order.
       </p>
-      <!-- Transport legend -->
-      <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
-        <span class="tip" style="font-size:0.75rem;color:var(--gp-muted);">
-          <span style="display:inline-block;width:8px;height:8px;background:var(--gp-green);border-radius:2px;vertical-align:middle;margin-right:4px;"></span>USB
-          <i class="tip-icon" tabindex="0">i</i>
-          <span class="tip-text">Fastest and most reliable. Plug your GoPro into your PC with a USB cable. No network required. <strong>Recommended as your primary connection.</strong></span>
-        </span>
-        <span class="tip" style="font-size:0.75rem;color:var(--gp-muted);">
-          <span style="display:inline-block;width:8px;height:8px;background:var(--gp-cyan);border-radius:2px;vertical-align:middle;margin-right:4px;"></span>COHN
-          <i class="tip-icon" tabindex="0">i</i>
-          <span class="tip-text">Camera On Home Network — streams over your home Wi-Fi without a USB cable. Requires one-time setup (see the Setup page). Great wireless fallback when USB is unavailable.</span>
-        </span>
-        <span class="tip tip-left" style="font-size:0.75rem;color:var(--gp-muted);">
-          <span style="display:inline-block;width:8px;height:8px;background:var(--gp-yellow);border-radius:2px;vertical-align:middle;margin-right:4px;"></span>WiFi AP
-          <i class="tip-icon" tabindex="0">i</i>
-          <span class="tip-text">Connects to the GoPro's own built-in Wi-Fi hotspot. No USB needed, but your PC temporarily joins the camera's network instead of your home network. Slowest option.</span>
-        </span>
-      </div>
       <ul class="transport-list">
         <template x-for="(t, i) in transport.priority" :key="t">
           <li :class="{ active: t === status.transport }">
@@ -793,23 +976,33 @@ kbd.wide { padding: 2px 14px; }
     <div class="card">
       <div class="card-title">
         <span class="tip">
-          Manual Switch
+          Switch Now
           <i class="tip-icon" tabindex="0">i</i>
-          <span class="tip-text">Force an immediate switch to a specific connection method right now, bypassing the automatic priority order. Useful for testing or if auto-detection picks the wrong transport.</span>
+          <span class="tip-text">Change the connection right now, whatever the order above says. If it does not work, the app returns to the one in use.</span>
         </span>
       </div>
-      <p style="font-size:0.8rem;color:var(--gp-muted);margin:0 0 12px;">Force a specific connection method right now. Highlighted button = currently active.</p>
+      <p style="font-size:0.8rem;color:var(--gp-muted);margin:0 0 12px;">The blue one is in use.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn" @click="switchTransport('usb')"
                 :class="{ primary: status.transport === 'USB' }"
-                title="USB — direct cable connection">USB Cable</button>
+                title="Direct cable connection">USB Cable</button>
         <button class="btn" @click="switchTransport('cohn')"
                 :class="{ primary: status.transport === 'COHN' }"
-                title="COHN — stream over home Wi‑Fi (requires setup)">Home Wi‑Fi</button>
-        <button class="btn" @click="switchTransport('wifi_ap')"
-                :class="{ primary: status.transport === 'WiFi AP' }"
-                title="WiFi AP — connect via camera's own hotspot">Camera Hotspot</button>
+                title="Stream over home Wi‑Fi (requires setup)">Home Wi‑Fi</button>
       </div>
+    </div>
+
+    <!-- Version -->
+    <div class="card">
+      <div class="card-title">About</div>
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+        <span>GoMaxWebcam __APP_VERSION__</span>
+        <button class="btn btn-sm" @click="checkUpdate()" :disabled="update.busy">Check for updates</button>
+        <span class="muted" x-text="update.text"></span>
+        <a x-show="update.url" :href="update.url" target="_blank" rel="noreferrer">Open the download page</a>
+        <button class="btn btn-sm" style="margin-left:auto;" @click="quitApp()">Quit GoMaxWebcam</button>
+      </div>
+      <p class="muted" style="margin:10px 0 0;">The app contacts the internet only when you press "Check for updates".</p>
     </div>
 
     <!-- Toggles -->
@@ -828,22 +1021,6 @@ kbd.wide { padding: 2px 14px; }
         </div>
         <label class="toggle-switch">
           <input type="checkbox" x-model="settings.auto_start" @change="saveAutoStart()">
-          <span class="slider"></span>
-        </label>
-      </div>
-      <div class="toggle-row">
-        <div>
-          <div class="toggle-label">
-            <span class="tip">
-              BLE Wake: Always-On
-              <i class="tip-icon" tabindex="0">i</i>
-              <span class="tip-text">Keeps Bluetooth Low Energy (BLE) active so the app can detect and wake your camera instantly. Turn this off if you want to save your camera's battery — the app will still connect, just slightly slower.</span>
-            </span>
-          </div>
-          <div class="toggle-desc">Keep Bluetooth active for instant camera wake</div>
-        </div>
-        <label class="toggle-switch">
-          <input type="checkbox" x-model="settings.ble_always_on" @change="saveSetting('ble_wake_mode', settings.ble_always_on ? 'always_on' : 'battery_saver')">
           <span class="slider"></span>
         </label>
       </div>
@@ -882,8 +1059,6 @@ kbd.wide { padding: 2px 14px; }
       <div class="stat-grid">
         <div class="stat-item"><div class="stat-label">Model</div><div class="stat-value" x-text="cameraInfo.model_name || '--'"></div></div>
         <div class="stat-item"><div class="stat-label">Firmware</div><div class="stat-value" x-text="cameraInfo.firmware_version || '--'"></div></div>
-        <div class="stat-item"><div class="stat-label">Serial</div><div class="stat-value" style="font-size:0.85rem;" x-text="cameraInfo.serial_number || '--'"></div></div>
-        <div class="stat-item"><div class="stat-label">AP SSID</div><div class="stat-value" x-text="cameraInfo.ap_ssid || '--'"></div></div>
       </div>
     </div>
 
@@ -898,8 +1073,7 @@ kbd.wide { padding: 2px 14px; }
             <span x-text="camState.connected ? 'Connected' : 'Disconnected'"></span>
           </div>
         </div>
-        <div class="stat-item"><div class="stat-label">Connection Type</div><div class="stat-value" x-text="status.transport || '--'"></div></div>
-        <div class="stat-item"><div class="stat-label">WiFi Network</div><div class="stat-value" x-text="camState.connected ? (diagWifiSsid || '--') : '--'"></div></div>
+        <div class="stat-item"><div class="stat-label">Connection Type</div><div class="stat-value" x-text="status.transport ? transportLabel(status.transport) : '--'"></div></div>
         <div class="stat-item"><div class="stat-label">App Uptime</div><div class="stat-value" x-text="uptime"></div></div>
       </div>
     </div>
@@ -946,35 +1120,46 @@ kbd.wide { padding: 2px 14px; }
   <!-- ══════════════ CONNECT PAGE (camera setup) ══════════════ -->
   <div class="page" :class="{ active: page === 'setup' }">
     <div class="page-header">
-      <h2>Connect Your GoPro</h2>
+      <h2>Wi&#8209;Fi setup</h2>
     </div>
 
     <p style="font-size:0.9rem;color:var(--gp-muted);margin:0 0 18px;max-width:640px;">
-      The easiest way to use your GoPro is over a <strong>USB cable</strong> — just plug it in and
-      it connects automatically. To go <strong>wireless over your home Wi‑Fi</strong>, do the
-      one-time setup below. After that, GoMaxWebcam reconnects on its own.
+      With a <strong>USB cable</strong> you need nothing on this page. Wireless use over your home
+      Wi&#8209;Fi is <strong>experimental</strong>: it needs a HERO12 or HERO13, Bluetooth on this PC and a
+      one-time setup, and it has not been tested with a real camera yet.
     </p>
 
+    <div class="card" x-show="!wireless.available">
+      <div class="card-title">One more package needed</div>
+      <p x-show="!wireless.command">This Windows build does not include wireless use. Install GoMaxWebcam with Python instead; the project page on GitHub says how.</p>
+      <div x-show="wireless.command">
+      <p>Wireless use needs the open-gopro package, which supports Python 3.12 and 3.13. Quit GoMaxWebcam, run this command, then start it again:</p>
+      <pre class="report-text" x-text="wireless.command"></pre>
+      <button class="btn" style="margin-top:12px;" @click="copyText(wireless.command, 'Command copied')">Copy command</button>
+      </div>
+    </div>
+
+    <div x-show="wireless.available">
     <!-- Recommended: one-tap Bluetooth setup -->
     <div class="card" style="border-color:var(--gp-green);">
-      <div class="card-title" style="color:var(--gp-green);">Recommended &middot; Wireless Setup</div>
+      <div class="card-title" style="color:var(--gp-green);">Camera already on your Wi&#8209;Fi</div>
       <p style="font-size:0.88rem;color:var(--gp-muted);margin:0 0 12px;">
-        Sets up wireless streaming automatically using Bluetooth. Just make sure your
-        GoPro is <strong>turned on</strong> and <strong>Bluetooth is enabled</strong> on this PC, then click below.
+        If the camera has joined your home Wi&#8209;Fi before, this reads its connection details over
+        Bluetooth. Turn the camera and this PC's Bluetooth on first.
       </p>
       <button @click="bleAutoConnect()" :disabled="bleConnecting"
         style="padding:10px 22px;border-radius:8px;border:none;background:var(--gp-green);color:white;cursor:pointer;font-weight:600;">
-        <span x-text="bleConnecting ? 'Connecting…' : 'Set Up Wireless (Bluetooth)'"></span>
+        <span x-text="bleConnecting ? 'Connecting…' : 'Connect with Bluetooth'"></span>
       </button>
       <div x-show="bleStatus" style="margin-top:10px;font-size:0.85rem;color:var(--gp-muted);" x-text="bleStatus"></div>
     </div>
 
     <!-- Step-by-step wizard (if you want your own Wi-Fi name/password) -->
     <div class="card">
-      <div class="card-title">Guided Wi‑Fi Setup</div>
+      <div class="card-title">First time</div>
       <p style="font-size:0.85rem;color:var(--gp-muted);margin:0 0 12px;">
-        Prefer to choose your camera and enter your home Wi‑Fi yourself? This step-by-step
-        wizard walks you through it.
+        Step by step: choose the camera, then enter your home Wi&#8209;Fi name and password. They are
+        sent to the camera over Bluetooth.
       </p>
       <button class="btn primary" @click="wizardOpen()">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
@@ -1006,7 +1191,7 @@ kbd.wide { padding: 2px 14px; }
           </div>
           <div style="flex:1;min-width:120px;">
             <label style="font-size:0.75rem;color:var(--gp-muted);display:block;margin-bottom:4px;">Password</label>
-            <input type="text" x-model="manualCohnPass" placeholder="Camera password"
+            <input type="password" autocomplete="off" x-model="manualCohnPass" placeholder="Camera password"
               style="width:100%;padding:8px;border-radius:6px;border:1px solid var(--gp-border);background:var(--gp-surface);color:var(--gp-text);font-size:0.9rem;">
           </div>
           <button @click="connectManualCohn()"
@@ -1016,31 +1201,6 @@ kbd.wide { padding: 2px 14px; }
         </div>
       </div>
     </div>
-
-    <!-- Current connection status -->
-    <div class="card">
-      <div class="card-title">Current Connection Status</div>
-      <div class="stat-grid">
-        <div class="stat-item">
-          <div class="stat-label">Camera</div>
-          <div class="stat-value" x-text="cameraInfo.model_name || '--'"></div>
-        </div>
-        <div class="stat-item">
-          <div class="stat-label">Connection</div>
-          <div class="stat-value" style="display:flex;align-items:center;gap:6px;">
-            <span class="status-dot" :class="camState.connected ? 'streaming' : 'error'" style="margin:0;"></span>
-            <span x-text="camState.connected ? 'Connected (COHN)' : 'Not Connected'"></span>
-          </div>
-        </div>
-        <div class="stat-item">
-          <div class="stat-label">WiFi Network</div>
-          <div class="stat-value" x-text="camState.connected ? (cameraInfo.ap_ssid || '--') : '--'"></div>
-        </div>
-        <div class="stat-item">
-          <div class="stat-label">Serial</div>
-          <div class="stat-value" x-text="cameraInfo.serial_number || '--'"></div>
-        </div>
-      </div>
     </div>
   </div>
 
@@ -1061,8 +1221,7 @@ kbd.wide { padding: 2px 14px; }
         <div>
           <div style="font-weight:600;">No camera connected</div>
           <div style="font-size:0.85rem;color:var(--gp-muted);margin-top:4px;">
-            Go to <a href="#" @click.prevent="page='setup'" style="color:var(--gp-accent);text-decoration:underline;">Setup</a>
-            to connect your GoPro via Bluetooth or enter COHN credentials manually.
+Plug your GoPro in with a USB cable. These controls work once it is connected.
           </div>
         </div>
       </div>
@@ -1072,14 +1231,13 @@ kbd.wide { padding: 2px 14px; }
     <div class="card">
       <div class="card-title">Recording</div>
       <div style="display:flex;align-items:center;gap:20px;">
-        <button @click="toggleRecord()"
-          style="width:64px;height:64px;border-radius:50%;border:3px solid var(--gp-red);background:transparent;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all 0.2s;"
-          :style="camState.encoding ? 'border-color:var(--gp-red);box-shadow:0 0 12px var(--gp-red)' : ''">
-          <div :style="camState.encoding ? 'width:24px;height:24px;border-radius:4px;background:var(--gp-red)' : 'width:40px;height:40px;border-radius:50%;background:var(--gp-red)'"></div>
+        <button class="record-btn" :class="{ recording: camState.encoding }" @click="toggleRecord()"
+                :disabled="busy" :aria-label="camState.encoding ? 'Stop recording' : 'Start recording'">
+          <span></span>
         </button>
         <div>
           <div style="font-size:1.1rem;font-weight:700;" x-text="camState.encoding ? 'Recording...' : 'Ready'"></div>
-          <div style="color:var(--gp-muted);font-size:0.85rem;" x-text="camState.encoding ? ('Duration: ' + formatDuration(camState.videoDuration)) : 'Tap to start recording'"></div>
+          <div style="color:var(--gp-muted);font-size:0.85rem;" x-text="camState.encoding ? ('Duration: ' + formatDuration(camState.videoDuration)) : 'Recording to the memory card stops the webcam picture'"></div>
         </div>
       </div>
     </div>
@@ -1107,23 +1265,6 @@ kbd.wide { padding: 2px 14px; }
       <div x-show="presetGroups.length === 0" style="color:var(--gp-muted);font-size:0.85rem;">Connect camera to load presets</div>
     </div>
 
-    <!-- Webcam / Preview -->
-    <div class="card">
-      <div class="card-title">Webcam Preview</div>
-      <div style="display:flex;gap:8px;align-items:center;">
-        <button @click="startWebcam()" x-show="!camState.webcamActive"
-          style="padding:8px 16px;border-radius:8px;border:1px solid var(--gp-green);background:transparent;color:var(--gp-green);cursor:pointer;font-weight:600;">
-          Start Webcam
-        </button>
-        <button @click="stopWebcam()" x-show="camState.webcamActive"
-          style="padding:8px 16px;border-radius:8px;border:1px solid var(--gp-red);background:transparent;color:var(--gp-red);cursor:pointer;font-weight:600;">
-          Stop Webcam
-        </button>
-        <span x-show="camState.webcamActive" style="color:var(--gp-green);font-size:0.85rem;">Streaming on UDP :8554</span>
-      </div>
-      <p style="font-size:0.78rem;color:var(--gp-muted);margin:8px 0 0;">Starts the GoPro webcam MPEG-TS stream. Use VLC or OBS to view: udp://@:8554</p>
-    </div>
-
     <!-- Zoom -->
     <div class="card">
       <div class="card-title">Digital Zoom</div>
@@ -1142,16 +1283,16 @@ kbd.wide { padding: 2px 14px; }
           style="padding:8px 16px;border-radius:8px;border:1px solid var(--gp-border);background:var(--gp-surface);color:var(--gp-muted);cursor:pointer;">
           Sleep
         </button>
-        <button @click="wakeCamera()"
+        <button x-show="wireless.available" @click="wakeCamera()"
           style="padding:8px 16px;border-radius:8px;border:1px solid var(--gp-green);background:transparent;color:var(--gp-green);cursor:pointer;">
-          Wake (BLE)
+          Wake
         </button>
         <button @click="if(confirm('Reboot camera?')) rebootCamera()"
           style="padding:8px 16px;border-radius:8px;border:1px solid var(--gp-yellow);background:transparent;color:var(--gp-yellow);cursor:pointer;">
           Reboot
         </button>
       </div>
-      <p style="font-size:0.75rem;color:var(--gp-muted);margin:8px 0 0;">Sleep puts the camera in low-power mode. Wake uses Bluetooth to bring it back.</p>
+      <p style="font-size:0.75rem;color:var(--gp-muted);margin:8px 0 0;">Sleep turns the camera off. <span x-show="wireless.available">Wake uses Bluetooth to bring it back.</span></p>
     </div>
   </div>
 
@@ -1163,7 +1304,7 @@ kbd.wide { padding: 2px 14px; }
     </div>
 
     <div x-show="mediaFiles.length === 0" style="color:var(--gp-muted);text-align:center;padding:40px;">
-      <p>No media files found. Click Refresh to load from camera.</p>
+      <p x-text="!status.transport ? 'Connect your GoPro to see its photos and videos.' : mediaLoading ? 'Loading…' : 'No photos or videos found on the camera.'"></p>
     </div>
 
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;">
@@ -1194,7 +1335,7 @@ kbd.wide { padding: 2px 14px; }
               style="padding:8px 16px;border-radius:8px;background:var(--gp-accent);color:white;text-decoration:none;font-weight:600;">
               Download
             </a>
-            <button @click="deleteMedia(selectedMedia.path); selectedMedia=null"
+            <button @click="deleteMedia(selectedMedia.path)"
               style="padding:8px 16px;border-radius:8px;border:1px solid var(--gp-red);background:transparent;color:var(--gp-red);cursor:pointer;">
               Delete
             </button>
@@ -1227,8 +1368,7 @@ kbd.wide { padding: 2px 14px; }
       <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="opacity:0.4;"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
       <p style="margin-top:12px;font-size:0.9rem;color:var(--gp-text);" x-text="previewError"></p>
       <p style="margin-top:6px;font-size:0.82rem;">
-        Make sure your GoPro is connected and streaming. You can start it from the
-        <a href="#" @click.prevent="closePreview(); page='setup';" style="color:var(--gp-accent);text-decoration:underline;">Connect</a> page.
+        Make sure your GoPro is on and connected.
       </p>
     </div>
   </div>
@@ -1240,7 +1380,7 @@ kbd.wide { padding: 2px 14px; }
     <div class="wizard-modal">
 
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-        <h3 style="margin:0;">COHN Setup Wizard</h3>
+        <h3 style="margin:0;">Wi&#8209;Fi setup</h3>
         <button class="btn btn-sm" @click="wizardClose()" style="border:none;font-size:1.2rem;padding:2px 8px;">&times;</button>
       </div>
 
@@ -1253,7 +1393,7 @@ kbd.wide { padding: 2px 14px; }
       <div class="wizard-step-labels">
         <span class="step-label" :class="{ active: wizard.step === 1, done: wizard.step > 1 }">1. Scan</span>
         <span class="step-label" :class="{ active: wizard.step === 2, done: wizard.step > 2 }">2. Select</span>
-        <span class="step-label" :class="{ active: wizard.step === 3, done: wizard.step > 3 }">3. Provision</span>
+        <span class="step-label" :class="{ active: wizard.step === 3, done: wizard.step > 3 }">3. Wi&#8209;Fi</span>
         <span class="step-label" :class="{ active: wizard.step === 4, done: wizard.step > 4 }">4. Confirm</span>
       </div>
 
@@ -1310,7 +1450,7 @@ kbd.wide { padding: 2px 14px; }
           <div style="color:var(--gp-muted);font-size:0.82rem;margin-top:4px;" x-text="wizard.selected ? wizard.selected.address : ''"></div>
         </div>
         <div x-show="wizard.error" class="wizard-error" x-text="wizard.error"></div>
-        <p style="font-size:0.82rem;color:var(--gp-muted);">Next: provide your home WiFi credentials for COHN streaming.</p>
+        <p style="font-size:0.82rem;color:var(--gp-muted);">Next: your home Wi&#8209;Fi name and password.</p>
         <div style="display:flex;gap:8px;">
           <button class="btn" @click="wizard.step = 1; wizard.error = '';">&larr; Back</button>
           <button class="btn primary" @click="wizard.step = 3; wizard.error = '';">Continue &rarr;</button>
@@ -1320,7 +1460,7 @@ kbd.wide { padding: 2px 14px; }
       <!-- Step 3: WiFi + Provisioning -->
       <div x-show="wizard.step === 3">
         <div x-show="!wizard.provisioning && wizard.phase !== 'complete' && wizard.phase !== 'failed'">
-          <p style="font-size:0.88rem;color:var(--gp-muted);margin-bottom:12px;">Enter your home WiFi credentials.</p>
+          <p style="font-size:0.88rem;color:var(--gp-muted);margin-bottom:12px;">Enter the Wi&#8209;Fi network this PC uses.</p>
           <div class="form-group">
             <label>WiFi Network (SSID)</label>
             <input type="text" x-model="wizard.wifi_ssid" placeholder="Your network name" :disabled="wizard.provisioning" autocomplete="off">
@@ -1335,11 +1475,11 @@ kbd.wide { padding: 2px 14px; }
           <div x-show="wizard.error" class="wizard-error" x-text="wizard.error"></div>
           <div style="display:flex;gap:8px;">
             <button class="btn" @click="wizard.step = 2; wizard.error = '';">&larr; Back</button>
-            <button class="btn primary" @click="wizardProvision()" :disabled="!wizard.wifi_ssid || !wizard.wifi_pass">Start Provisioning</button>
+            <button class="btn primary" @click="wizardProvision()" :disabled="!wizard.wifi_ssid || !wizard.wifi_pass">Connect the camera</button>
           </div>
         </div>
         <div x-show="wizard.provisioning">
-          <p style="font-weight:600;"><span class="wizard-spinner"></span>Provisioning COHN...</p>
+          <p style="font-weight:600;"><span class="wizard-spinner"></span>Setting up the camera…</p>
           <div class="wizard-provision-progress">
             <div class="fill" :style="'width:' + wizard.progress_pct + '%'"></div>
           </div>
@@ -1352,26 +1492,26 @@ kbd.wide { padding: 2px 14px; }
           <button class="btn btn-sm" @click="wizardCancel()" style="margin-top:12px;">Cancel</button>
         </div>
         <div x-show="!wizard.provisioning && wizard.phase === 'failed'">
-          <div class="wizard-error"><strong>Provisioning Failed</strong><br><span x-text="wizard.error || 'Unknown error.'"></span></div>
+          <div class="wizard-error"><strong>Setup failed</strong><br><span x-text="wizard.error || 'Unknown error.'"></span></div>
           <div style="display:flex;gap:8px;margin-top:10px;">
             <button class="btn" @click="wizardResetProvision()">&larr; Try Again</button>
             <button class="btn" @click="wizardClose()">Close</button>
           </div>
         </div>
         <div x-show="!wizard.provisioning && wizard.phase === 'complete'">
-          <div class="wizard-success">Provisioning complete! Verifying credentials...</div>
+          <div class="wizard-success">Setup complete. Checking the connection…</div>
         </div>
       </div>
 
       <!-- Step 4: Confirmation -->
       <div x-show="wizard.step === 4">
         <div x-show="wizard.confirming">
-          <p><span class="wizard-spinner"></span> Verifying COHN credentials...</p>
+          <p><span class="wizard-spinner"></span> Checking the connection…</p>
         </div>
         <div x-show="!wizard.confirming && wizard.confirmed">
           <div class="wizard-success">
-            <strong>COHN Setup Complete!</strong>
-            <div class="detail">Your GoPro is accessible via COHN on your home network.</div>
+            <strong>Wi&#8209;Fi setup complete</strong>
+            <div class="detail">Your GoPro is reachable over your home network.</div>
           </div>
           <div style="background:var(--gp-surface);border:1px solid var(--gp-border);border-radius:8px;padding:14px;margin:10px 0;">
             <div style="display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:0.82rem;">
@@ -1379,7 +1519,7 @@ kbd.wide { padding: 2px 14px; }
               <span x-text="wizard.confirm_data.camera_name || wizard.selected?.name || '--'"></span>
               <span style="color:var(--gp-muted);">IP Address:</span>
               <span style="font-family:monospace;" x-text="wizard.confirm_data.camera_ip || '--'"></span>
-              <span style="color:var(--gp-muted);">COHN User:</span>
+              <span style="color:var(--gp-muted);">User name:</span>
               <span style="font-family:monospace;" x-text="wizard.confirm_data.cohn_username || '--'"></span>
               <span style="color:var(--gp-muted);">Serial:</span>
               <span style="font-family:monospace;" x-text="wizard.confirm_data.camera_serial || '--'"></span>
@@ -1388,10 +1528,10 @@ kbd.wide { padding: 2px 14px; }
           <button class="btn primary" @click="wizardClose()">Done</button>
         </div>
         <div x-show="!wizard.confirming && !wizard.confirmed && wizard.error">
-          <div class="wizard-error"><strong>Verification Failed</strong><br><span x-text="wizard.error"></span></div>
+          <div class="wizard-error"><strong>The check failed</strong><br><span x-text="wizard.error"></span></div>
           <div style="display:flex;gap:8px;margin-top:10px;">
             <button class="btn" @click="wizardConfirm()">Retry</button>
-            <button class="btn" @click="wizardResetProvision()">Re-provision</button>
+            <button class="btn" @click="wizardResetProvision()">Set up again</button>
             <button class="btn" @click="wizardClose()">Close</button>
           </div>
         </div>
@@ -1423,7 +1563,7 @@ kbd.wide { padding: 2px 14px; }
       <!-- ── Navigation ── -->
       <div class="kbd-section-label">Navigation</div>
       <div class="kbd-row">
-        <div><div class="k-desc">Go to Overview</div></div>
+        <div><div class="k-desc">Go to Overview (Dashboard)</div></div>
         <div class="kbd-keys"><kbd>H</kbd></div>
       </div>
       <div class="kbd-row">
@@ -1435,7 +1575,7 @@ kbd.wide { padding: 2px 14px; }
         <div class="kbd-keys"><kbd>D</kbd></div>
       </div>
       <div class="kbd-row">
-        <div><div class="k-desc">Go to Connect</div></div>
+        <div><div class="k-desc">Go to Wi&#8209;Fi Setup</div></div>
         <div class="kbd-keys"><kbd>U</kbd></div>
       </div>
       <div class="kbd-row">
@@ -1587,6 +1727,17 @@ function dashboard() {
     return fetch(path, { method: 'POST', headers: apiHeaders(), body: JSON.stringify(body || {}) })
       .then(function (res) { if (!res.ok) console.error('API error', path, res.status); return res; });
   }
+  // For actions: resolves with the answer, rejects with a message for the user
+  function apiAct(path, body) {
+    return fetch(path, { method: 'POST', headers: apiHeaders(), body: JSON.stringify(body || {}) })
+      .catch(function () { throw new Error('GoMaxWebcam is not running.'); })
+      .then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (d) {
+          if (!res.ok || d.ok === false) throw new Error(d.error || 'That did not work. Please try again.');
+          return d;
+        });
+      });
+  }
   function apiGet(path) {
     return fetch(path + (path.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN), { headers: apiHeaders() })
       .then(function (res) { return res.json(); });
@@ -1606,20 +1757,35 @@ function dashboard() {
 
     // ── Status ──
     status: {
-      state: 'paused', state_label: 'Waiting for GoPro…',
-      hint: 'Turn on your camera and plug in USB, or connect via WiFi.',
+      state: 'connecting', state_label: 'Starting…',
+      hint: '', off: false, paused: false, hidden: false, output_available: null,
       camera_model: null, battery: null,
       resolution: null, transport: null,
     },
-    _lastConnState: 'DISCONNECTED',
-    _lastPipeState: 'STOPPED',
     uptime: '0s',
     controls: { resolution: '1080p', fov: 'wide' },
-    transport: { priority: ['USB', 'COHN', 'WiFi AP'] },
+    transport: { priority: ['USB', 'COHN'] },
+    busy: false,
+    supported: { resolutions: [], fovs: [] },
+    driver: { can_install: false, busy: false },
+    wireless: { available: true, command: '' },
+    update: { busy: false, text: '', url: '' },
     diagnostics: { frame_drops: 0, health: 'unknown', avg_decode_ms: 0, avg_jitter_ms: 0, drop_rate: 0 },
-    settings: { ble_always_on: true, debug_logging: false, auto_start: false },
-    transportTimeline: [],
-    _timelineId: 0,
+    settings: { debug_logging: false, auto_start: false },
+
+    // ── Guided camera test ──
+    test: {
+      view: 'intro', data: { steps: [], running: false }, models: [], model: '', otherModel: '',
+      answers: { saw_yourself: '', app_worked: '', lag: '', colours: '', apps: [], comments: '' },
+      report: { subject: '', text: '', mailto: '#', address: '' },
+    },
+    testQuestions: [
+      { key: 'saw_yourself', text: 'Did you see yourself in the live picture on the Overview page?', options: [['yes', 'Yes'], ['no', 'No'], ['unsure', 'Not sure']] },
+      { key: 'app_worked', text: 'Did it work in a video app?', options: [['yes', 'Yes'], ['no', 'No'], ['not tried', 'Did not try']] },
+      { key: 'lag', text: 'How much lag did you see?', options: [['none', 'None'], ['a little', 'A little'], ['a lot', 'A lot']] },
+      { key: 'colours', text: 'How did the colours look?', options: [['fine', 'Fine'], ['odd', 'Odd']] },
+    ],
+    _testTimer: null,
 
     // ── Wizard ──
     wizard: {
@@ -1635,7 +1801,7 @@ function dashboard() {
 
     // ── Camera Control ──
     cameraInfo: {},
-    camState: { encoding: false, videoDuration: 0, battery: -1, remainingPhotos: 0, remainingVideoTime: 0, remainingSpaceGb: '', mode: '', connected: false, webcamActive: false },
+    camState: { encoding: false, videoDuration: 0, battery: -1, remainingPhotos: 0, remainingVideoTime: 0, remainingSpaceGb: '', mode: '', connected: false },
     showRawSettings: false,
     showManualConnect: false,
     diagRawSettings: {},
@@ -1651,6 +1817,7 @@ function dashboard() {
 
     // ── Media Browser ──
     mediaFiles: [],
+    mediaLoading: false,
     selectedMedia: null,
 
     // ── Internal ──
@@ -1658,7 +1825,9 @@ function dashboard() {
     _charts: {},
     _sse: null,
     _startTime: Date.now(),
-    _vcamHidden: false,       // true when virtual camera output is blanked via V key
+    liveReady: false,         // the live picture has loaded at least once
+    _liveUrl: null,
+    _liveBusy: false,
 
     // ── SSE reconnection state ──
     sseConnected: false,   // true once first message received after connect
@@ -1684,29 +1853,179 @@ function dashboard() {
       this._connectSSE();
       this._loadSettings();
       this._setupKeyboard();
-      this.refreshCameraState();
-      this.loadCameraInfo();
-      this.loadPresets();
-      var self = this;
+      this.loadDriver();
       setInterval(function () { self.refreshCameraState(); }, 5000);
       setInterval(function () { self._updateUptime(); }, 1000);
-      // Record transport timeline
-      setInterval(function () { self._recordTimeline(); }, 2000);
+      setInterval(function () { self._refreshLive(); }, 200);
+    },
+
+    // The connection came up or went away
+    _onConnectionChange(connected) {
+      this.camState.connected = connected;
+      if (connected) {
+        this.refreshCameraState();
+        this.loadCameraInfo();
+        this.loadPresets();
+        if (this.page === 'media') this.loadMediaList();
+      } else {
+        this.cameraInfo = {};
+        this.presetGroups = [];
+        this.mediaFiles = [];
+        this.selectedMedia = null;
+        this.camState.battery = -1;
+        this.camState.encoding = false;
+      }
+    },
+
+    // ── Live picture on the Overview page ──
+    _refreshLive() {
+      var self = this;
+      if (this._liveBusy || document.hidden || this.page !== 'home' || !this.status.transport) return;
+      this._liveBusy = true;
+      this._frame().then(function (blob) {
+        var old = self._liveUrl;
+        self._liveUrl = URL.createObjectURL(blob);
+        self.$refs.liveImg.src = self._liveUrl;
+        self.liveReady = true;
+        if (old) URL.revokeObjectURL(old);
+      }).catch(function () {}).finally(function () { self._liveBusy = false; });
+    },
+    _frame() {
+      return fetch('/api/preview/frame.jpg', { headers: apiHeaders(), cache: 'no-store' }).then(function (res) {
+        if (res.ok) return res.blob();
+        throw new Error(res.status === 503 ? 'No live video yet.' : 'Live preview is unavailable right now.');
+      });
+    },
+
+    // ── Virtual camera, power, updates ──
+    loadDriver() {
+      var self = this;
+      apiGet('/api/driver').then(function (d) { self.driver.can_install = d.can_install === true; }).catch(function () {});
+    },
+    installDriver() {
+      var self = this;
+      this.driver.busy = true;
+      apiAct('/api/driver/install').then(function () {
+        self._toast('Virtual camera installed. Restart Zoom or Teams if it was open.', 'success', 8000);
+      }).catch(function (e) { self._toast(e.message, 'error', 8000); })
+        .finally(function () { self.driver.busy = false; });
+    },
+    setRunning(on) {
+      this._act('/api/camera/webcam', { running: on }, on ? 'Turning the webcam on…' : 'Webcam off');
+    },
+    checkUpdate() {
+      var self = this;
+      this.update = { busy: true, text: 'Checking…', url: '' };
+      apiGet('/api/update').then(function (d) {
+        self.update = {
+          busy: false, url: d.update_available || !d.ok ? d.url : '',
+          text: !d.ok ? 'Could not reach GitHub.' : d.update_available ? 'Version ' + d.latest_version + ' is available.' : 'You have the latest version.',
+        };
+      }).catch(function () { self.update = { busy: false, text: 'Could not check.', url: '' }; });
+    },
+    quitApp() {
+      var self = this;
+      if (!confirm('Quit GoMaxWebcam? Your GoPro will stop working as a webcam until you start it again.')) return;
+      apiAct('/api/quit').then(function () { self._toast('GoMaxWebcam is closing.', 'info', 8000); })
+        .catch(function (e) { self._toast(e.message, 'error'); });
+    },
+    // Runs an action with the controls disabled and tells the user how it went
+    _act(path, body, message) {
+      var self = this;
+      this.busy = true;
+      return apiAct(path, body).then(function (d) {
+        if (message) self._toast(message, 'success');
+        return d;
+      }).catch(function (e) { self._toast(e.message, 'error', 6000); self._loadSettings(); })
+        .finally(function () { self.busy = false; });
+    },
+    offers(kind, name) {
+      var list = this.supported[kind];
+      return !list || !list.length || list.indexOf(name) >= 0;
+    },
+    copyText(text, message) {
+      var self = this;
+      navigator.clipboard.writeText(text)
+        .then(function () { self._toast(message, 'success'); })
+        .catch(function () { self._toast('Could not copy. Select the text and press Ctrl+C.', 'error', 6000); });
+    },
+
+    // ── Guided camera test ──
+    openTest() {
+      var self = this;
+      this.page = 'test';
+      apiGet('/api/test').then(function (d) {
+        self.test.models = d.models || [];
+        if (d.test) {
+          self.test.data = d.test;
+          if (self.test.view === 'intro' && d.test.running) self.test.view = 'run';
+          if (d.test.running) self._testPoll();
+        }
+      }).catch(function () {});
+    },
+    testStart() {
+      var self = this;
+      apiAct('/api/test/start').then(function (d) {
+        self.test.data = d.test;
+        self.test.model = self.test.otherModel = '';
+        self.test.answers = { saw_yourself: '', app_worked: '', lag: '', colours: '', apps: [], comments: '' };
+        self.test.view = 'run';
+        self._testPoll();
+      }).catch(function (e) { self._toast(e.message, 'error'); });
+    },
+    _testPoll() {
+      var self = this;
+      if (this._testTimer) return;
+      this._testTimer = setInterval(function () {
+        apiGet('/api/test').then(function (d) {
+          if (d.test) self.test.data = d.test;
+          if (!d.test || !d.test.running) { clearInterval(self._testTimer); self._testTimer = null; }
+        }).catch(function () {});
+      }, 500);
+    },
+    testAction(action) {
+      var self = this;
+      return apiAct('/api/test/' + action).catch(function (e) { self._toast(e.message, 'error'); });
+    },
+    testCancel() {
+      var self = this;
+      if (!confirm('Stop the test? The results so far are lost.')) return;
+      this.testAction('cancel').then(function () { self.test.view = 'intro'; });
+    },
+    testReport() {
+      var self = this;
+      var model = this.test.model === 'Other' ? this.test.otherModel || 'Other' : this.test.model;
+      return apiAct('/api/test/report', { answers: this.test.answers, model: model }).then(function (d) {
+        self.test.report = d;
+        self.test.view = 'review';
+      }).catch(function (e) { self._toast(e.message, 'error'); });
+    },
+    testSave() {
+      this._saveFile(this.test.report.file_name, JSON.stringify(this.test.report.report, null, 2));
+      this._toast('Saved to your downloads as ' + this.test.report.file_name, 'success', 6000);
+    },
+    _saveFile(name, text) {
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+      a.download = name;
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
     },
 
     // ── Load settings from server ──
     _loadSettings() {
       var self = this;
       apiGet('/api/settings').then(function (data) {
+        self.wireless = { available: data.wireless !== false, command: data.wireless_command || '' };
         if (data && data.settings) {
           var s = data.settings;
           if (s.resolution) self.controls.resolution = s.resolution;
           if (s.fov) self.controls.fov = s.fov;
-          if (s.transport_priority) self.transport.priority = s.transport_priority.map(function (p) {
-            return { usb: 'USB', cohn: 'COHN', wifi_ap: 'WiFi AP' }[p] || p;
+          if (s.transport_priority) self.transport.priority = s.transport_priority.filter(function (p) { return p !== 'wifi_ap'; }).map(function (p) {
+            return p.toUpperCase();
           });
-          if (s.ble_wake_mode) self.settings.ble_always_on = s.ble_wake_mode === 'always_on';
           if (s.debug_logging !== undefined) self.settings.debug_logging = s.debug_logging;
+          self.settings.auto_start = s.auto_start === true;
         }
       }).catch(function () {});
     },
@@ -1819,66 +2138,19 @@ function dashboard() {
 
     // ── Pause / Resume stream (P key) ──
     togglePause() {
-      var self = this;
-      var currentlyStreaming = this.status.state === 'streaming';
-      var currentlyFrozen = this.status.state === 'freeze_frame' || this.status.state === 'paused_user';
-      var wantPause = currentlyStreaming;
-
-      apiPost('/api/camera/pause', { paused: wantPause })
-        .then(function (res) { return res.json(); })
-        .then(function (data) {
-          if (data.ok) {
-            if (data.paused) {
-              self._toast('Stream paused — last frame held', 'info');
-            } else {
-              self._toast('Stream resumed', 'success');
-            }
-          } else {
-            self._toast(data.error || 'Could not toggle pause', 'error');
-          }
-        })
-        .catch(function (e) { self._toast('Request failed: ' + (e.message || 'network error'), 'error'); });
+      var pause = !this.status.paused;
+      this._act('/api/camera/pause', { paused: pause }, pause ? 'Paused. Other apps see a still picture.' : 'Live again');
     },
 
     // ── Force reconnect (R key) ──
     reconnect() {
-      var self = this;
-      self._toast('Reconnecting to camera…', 'info');
-      apiPost('/api/camera/reconnect', {})
-        .then(function (res) { return res.json(); })
-        .then(function (data) {
-          if (data.ok) {
-            self._toast('Reconnect started — please wait', 'success', 4000);
-          } else {
-            self._toast(data.error || 'Reconnect failed', 'error');
-          }
-        })
-        .catch(function (e) { self._toast('Request failed: ' + (e.message || 'network error'), 'error'); });
+      this._act('/api/camera/reconnect', {}, 'Reconnecting…');
     },
 
-    // ── Toggle virtual camera visibility (V key) ──
-    // Hides or shows the GoMaxWebcam virtual camera from apps like OBS and
-    // video-call software — without disconnecting the GoPro or stopping decode.
-    // When hidden the virtual camera outputs a blank (black) frame so apps
-    // see a connected but blank camera rather than the last GoPro frame.
+    // ── Show or blank the picture in other apps (V key) ──
     toggleVisibility() {
-      var self = this;
-      var wantHide = !self._vcamHidden;
-      apiPost('/api/camera/visibility', { hidden: wantHide })
-        .then(function (res) { return res.json(); })
-        .then(function (data) {
-          if (data.ok) {
-            self._vcamHidden = data.hidden;
-            if (data.hidden) {
-              self._toast('Virtual camera hidden — apps see a blank feed', 'info');
-            } else {
-              self._toast('Virtual camera visible — live feed restored', 'success');
-            }
-          } else {
-            self._toast(data.error || 'Could not toggle visibility', 'error');
-          }
-        })
-        .catch(function (e) { self._toast('Request failed: ' + (e.message || 'network error'), 'error'); });
+      var hide = !this.status.hidden;
+      this._act('/api/camera/visibility', { hidden: hide }, hide ? 'Hidden. Other apps see a black picture.' : 'Picture visible again');
     },
 
     // ── Live preview (shows the actual virtual-camera output) ──
@@ -1900,42 +2172,36 @@ function dashboard() {
     },
     _refreshPreviewFrame() {
       var self = this;
-      var img = this.$refs.previewImg;
-      if (!img) return;
-      var url = '/api/preview/frame.jpg?token=' + encodeURIComponent(this._token) + '&_=' + Date.now();
-      // Probe the endpoint so we can show a friendly message on 503 (no frame yet).
-      fetch(url, { headers: apiHeaders() }).then(function (res) {
-        if (res.ok) { self.previewError = ''; img.src = url; }
-        else if (res.status === 503) { self.previewError = 'No live video yet.'; }
-        else { self.previewError = 'Live preview is unavailable right now.'; }
-      }).catch(function () { self.previewError = 'Lost connection to the app.'; });
+      this._frame().then(function (blob) {
+        var img = self.$refs.previewImg;
+        if (!img) return;
+        self.previewError = '';
+        var old = img.src;
+        img.src = URL.createObjectURL(blob);
+        if (old) URL.revokeObjectURL(old);
+      }).catch(function (e) { self.previewError = e.message; });
     },
 
     // ── Camera Control methods ──
     toggleRecord() {
       var self = this;
-      var url = self.camState.encoding ? '/api/camera/shutter/stop' : '/api/camera/shutter/start';
-      apiPost(url).then(function (res) { return res.json(); }).then(function (d) {
-        if (d.ok) self._toast(d.recording ? 'Recording started' : 'Recording stopped', d.recording ? 'info' : 'success');
-        setTimeout(function () { self.refreshCameraState(); }, 1500);
-      }).catch(function () { self._toast('Failed to toggle recording', 'error'); });
+      var stop = this.camState.encoding;
+      this._act('/api/camera/shutter/' + (stop ? 'stop' : 'start'), {}, stop ? 'Recording stopped' : 'Recording started')
+        .then(function () { setTimeout(function () { self.refreshCameraState(); }, 1000); });
     },
     loadPresetGroup(id) {
       var self = this;
-      apiPost('/api/camera/preset-group', { id: id }).then(function (res) { return res.json(); }).then(function (d) {
-        if (d.ok) { self.activeGroup = id; self._toast('Switched to ' + self.groupName(id), 'success'); }
-        setTimeout(function () { self.refreshCameraState(); }, 1000);
-      }).catch(function (e) { self._toast('Mode switch failed', 'error'); });
+      this._act('/api/camera/preset-group', { id: id }, 'Switched to ' + this.groupName(id))
+        .then(function () { setTimeout(function () { self.refreshCameraState(); }, 1000); });
     },
     loadPreset(id) {
       var self = this;
-      apiPost('/api/camera/preset', { id: id }).then(function (res) { return res.json(); }).then(function (d) {
-        if (d.ok) self._toast('Preset loaded', 'success');
-        setTimeout(function () { self.refreshCameraState(); }, 500);
-      }).catch(function () {});
+      this._act('/api/camera/preset', { id: id }, 'Preset loaded')
+        .then(function () { setTimeout(function () { self.refreshCameraState(); }, 500); });
     },
     refreshCameraState() {
       var self = this;
+      if (!this.status.transport) return;
       apiGet('/api/camera/state').then(function (d) {
         if (!d || !d.ok) return;
         var s = d.status || {};
@@ -1948,10 +2214,8 @@ function dashboard() {
         self.activeGroup = s.current_preset_group || 0;
         var spaceKb = s.remaining_space_kb || 0;
         self.camState.remainingSpaceGb = spaceKb > 0 ? (spaceKb / 1048576).toFixed(1) + ' GB' : '--';
-        self.camState.connected = true;
-        self.diagWifiSsid = s.wifi_ssid || '';
         self.diagRawSettings = d.settings || {};
-      }).catch(function () { self.camState.connected = false; });
+      }).catch(function () {});
     },
     loadPresets() {
       var self = this;
@@ -1967,37 +2231,25 @@ function dashboard() {
     },
     groupName(id) {
       var names = { 1000: 'Video', 1001: 'Photo', 1002: 'Timelapse' };
-      return names[id] || ('Group ' + id);
+      return names[id] || { PRESET_GROUP_ID_VIDEO: 'Video', PRESET_GROUP_ID_PHOTO: 'Photo', PRESET_GROUP_ID_TIMELAPSE: 'Timelapse' }[id] || 'Other';
     },
     // Friendly name + one-line description for a connection method (transport)
     transportLabel(t) {
       var key = String(t).toLowerCase().replace(' ', '_');
-      var names = { usb: 'USB Cable', cohn: 'Home Wi‑Fi', wifi_ap: 'Camera Hotspot' };
+      var names = { usb: 'USB cable', cohn: 'Home Wi‑Fi' };
       return names[key] || t;
     },
     transportDesc(t) {
       var key = String(t).toLowerCase().replace(' ', '_');
       var d = {
         usb: 'Fastest and most reliable — plug in the cable',
-        cohn: 'Wireless over your home network (needs setup)',
-        wifi_ap: "Joins the camera's own Wi‑Fi hotspot",
+        cohn: 'Wireless over your home network (experimental, needs setup)',
       };
       return d[key] || '';
     },
-    setZoom() {
-      apiPost('/api/camera/zoom', { percent: parseInt(this.zoomPercent) });
-    },
-    rebootCamera() {
-      var self = this;
-      apiPost('/api/camera/reboot').then(function () { self._toast('Camera rebooting...', 'info'); });
-    },
-    sleepCamera() {
-      var self = this;
-      apiPost('/api/camera/sleep').then(function (res) { return res.json(); }).then(function () {
-        self._toast('Camera going to sleep...', 'info');
-        self.camState.connected = false;
-      });
-    },
+    setZoom() { this._act('/api/camera/zoom', { percent: parseInt(this.zoomPercent) }); },
+    rebootCamera() { this._act('/api/camera/reboot', {}, 'The camera is restarting'); },
+    sleepCamera() { this._act('/api/camera/sleep', {}, 'The camera is going to sleep'); },
     wakeCamera() {
       var self = this;
       self._toast('Waking camera via Bluetooth...', 'info');
@@ -2008,7 +2260,7 @@ function dashboard() {
         } else {
           self._toast(d.error || 'Wake failed', 'error');
         }
-      }).catch(function () { self._toast('BLE wake failed', 'error'); });
+      }).catch(function () { self._toast('Could not wake the camera', 'error'); });
     },
     formatDuration(s) {
       if (!s || s < 0) return '--';
@@ -2018,20 +2270,6 @@ function dashboard() {
       if (h > 0) return h + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
       return m + ':' + String(sec).padStart(2, '0');
     },
-    // Webcam preview
-    startWebcam() {
-      var self = this;
-      apiPost('/api/camera/webcam/start').then(function (res) { return res.json(); }).then(function (d) {
-        if (d.ok) { self.camState.webcamActive = true; self._toast('Webcam stream started', 'success'); }
-      }).catch(function () { self._toast('Failed to start webcam', 'error'); });
-    },
-    stopWebcam() {
-      var self = this;
-      apiPost('/api/camera/webcam/stop').then(function (res) { return res.json(); }).then(function (d) {
-        if (d.ok) { self.camState.webcamActive = false; self._toast('Webcam stopped', 'info'); }
-      }).catch(function () {});
-    },
-
     // ── Connection methods ──
     connectManualCohn() {
       var self = this;
@@ -2064,7 +2302,7 @@ function dashboard() {
         self.bleConnecting = false;
         if (d.ok) {
           self.bleStatus = 'Connected! Camera at ' + (d.ip || 'unknown');
-          self._toast('Camera connected via BLE!', 'success');
+          self._toast('Camera connected', 'success');
           setTimeout(function() {
             self.refreshCameraState();
             self.loadCameraInfo();
@@ -2072,31 +2310,37 @@ function dashboard() {
           }, 1000);
         } else {
           self.bleStatus = d.error || 'Failed to connect';
-          self._toast(d.error || 'BLE connection failed', 'error');
+          self._toast(d.error || 'Could not connect over Bluetooth', 'error');
         }
       }).catch(function(e) {
         self.bleConnecting = false;
         self.bleStatus = 'Error: ' + (e.message || 'network error');
-        self._toast('BLE auto-connect failed', 'error');
+        self._toast('Could not connect over Bluetooth', 'error');
       });
     },
 
     // ── Media Browser methods ──
     loadMediaList() {
       var self = this;
+      if (!this.status.transport) return;
+      this.mediaLoading = true;
       apiGet('/api/media/list').then(function (d) {
         if (d && d.ok) self.mediaFiles = d.files || [];
-      }).catch(function () { self._toast('Failed to load media', 'error'); });
+        else self._toast((d && d.error) || 'Could not read the camera\'s files.', 'error');
+      }).catch(function () { self._toast('Could not read the camera\'s files.', 'error'); })
+        .finally(function () { self.mediaLoading = false; });
     },
     deleteMedia(path) {
       var self = this;
-      if (!path || !confirm('Delete ' + path + '?')) return;
-      fetch('/api/media/file?token=' + encodeURIComponent(self._token), {
+      if (!path || !confirm('Delete ' + path + ' from the camera? This cannot be undone.')) return;
+      fetch('/api/media/file', {
         method: 'DELETE', headers: apiHeaders(), body: JSON.stringify({ path: path })
-      }).then(function () {
+      }).then(function (res) { return res.json(); }).then(function (d) {
+        if (!d.ok) throw new Error();
         self.mediaFiles = self.mediaFiles.filter(function (f) { return f.path !== path; });
+        self.selectedMedia = null;
         self._toast('File deleted', 'success');
-      }).catch(function () { self._toast('Delete failed', 'error'); });
+      }).catch(function () { self._toast('The file was not deleted.', 'error'); });
     },
     formatFileSize(bytes) {
       if (!bytes) return '0 B';
@@ -2183,39 +2427,16 @@ function dashboard() {
     },
 
     _applyUpdate(d) {
-      // ── Compute human-readable state from backend CameraStatus fields ──
-      // Backend sends connection_state (DISCONNECTED/CONNECTING/STREAMING) and
-      // pipeline_state (STOPPED/STREAMING/FREEZE_FRAME) as separate uppercase strings.
-      // Since v2 the backend also sends pre-computed state_label / state_hint /
-      // ui_state via status_labels.py — use those when present.
-      var connState = d.connection_state || d.state || this._lastConnState;
-      var pipeState = d.pipeline_state   || this._lastPipeState;
-      var isFrozen  = d.is_frozen !== undefined ? d.is_frozen : false;
-      var lastError = d.last_error || '';
-
-      if (d.connection_state !== undefined) this._lastConnState = d.connection_state;
-      if (d.pipeline_state   !== undefined) this._lastPipeState = d.pipeline_state;
-
       if (d.state_label !== undefined) {
-        // Backend provided friendly labels — use them directly
         this.status.state_label = d.state_label;
-        this.status.hint        = d.state_hint || '';
-        this.status.state       = d.ui_state   || this._computeStateInfo(connState, pipeState, lastError, isFrozen).state;
-      } else {
-        // Fallback: compute labels in JS (backward-compat / missing backend labels)
-        var si = this._computeStateInfo(connState, pipeState, lastError, isFrozen);
-        this.status.state       = si.state;
-        this.status.state_label = si.label;
-        this.status.hint        = si.hint;
+        this.status.hint = d.state_hint || '';
+        this.status.state = d.ui_state || 'paused';
       }
-
-      // ── Camera info: prefer friendly display form from backend ──
-      // camera_model_display is "GoPro (192.168.1.x)" — friendly formatted.
-      // Fall back to raw camera_model when the display form is absent.
-      if (d.camera_model_display !== undefined)
-        this.status.camera_model = d.camera_model_display || null;
-      else if (d.camera_model !== undefined)
-        this.status.camera_model = this._friendlyCameraModel(d.camera_model) || null;
+      ['off', 'paused', 'hidden', 'output_available'].forEach(function (key) {
+        if (d[key] !== undefined) this.status[key] = d[key];
+      }, this);
+      if (d.supported_resolutions !== undefined) this.supported.resolutions = d.supported_resolutions;
+      if (d.supported_fovs !== undefined) this.supported.fovs = d.supported_fovs;
 
       // ── Battery: -1 means unknown ──
       if (d.battery_level !== undefined)
@@ -2224,10 +2445,14 @@ function dashboard() {
         this.status.battery = d.battery;
 
       // ── Transport: 'none' means not connected ──
-      if (d.transport_type !== undefined)
+      if (d.transport_type !== undefined) {
+        var had = this.status.transport;
         this.status.transport = (d.transport_type && d.transport_type !== 'none') ? d.transport_type : null;
-      if (d.transport !== undefined)
-        this.status.transport = d.transport || null;
+        if (had !== this.status.transport) {
+          if (!this.status.transport) this.liveReady = false;
+          this._onConnectionChange(!!this.status.transport);
+        }
+      }
 
       if (d.resolution !== undefined) this.status.resolution = d.resolution;
 
@@ -2252,183 +2477,6 @@ function dashboard() {
       }
       if (d.drop_rate       !== undefined) this.diagnostics.drop_rate = d.drop_rate;
       if (d.pipeline_health !== undefined) this.diagnostics.health = d.pipeline_health;
-      if (d.resolution) { var m = d.resolution.match(/(\d+p)/); if (m) this.controls.resolution = m[1]; }
-      if (d.fov) this.controls.fov = d.fov;
-    },
-
-    // ── Translate raw backend state names to user-facing text ──
-    // This mirrors status_labels.py (Python) for resilience.  When the
-    // backend sends pre-computed state_label / state_hint / ui_state fields
-    // this function is used only as a fallback.
-    _computeStateInfo(connState, pipeState, lastError, isFrozen) {
-      var conn = (connState || '').toUpperCase().trim();
-      var pipe = (pipeState  || '').toUpperCase().trim();
-
-      // No camera / idle
-      if (!conn || conn === 'DISCONNECTED' || conn === 'NONE') {
-        return {
-          state: 'paused',
-          label: 'Waiting for GoPro\u2026',
-          hint:  'Turn on your camera and plug in a USB cable, or connect via Wi\u2011Fi.',
-        };
-      }
-
-      // Startup / discovery
-      if (conn === 'INITIALIZING' || conn === 'DISCOVERY') {
-        return {
-          state: 'connecting',
-          label: 'Starting up\u2026',
-          hint:  'Initialising connection to your GoPro \u2014 this only takes a moment.',
-        };
-      }
-
-      // Connection attempts
-      if (conn === 'CONNECTING' || conn === 'PROVISIONING') {
-        return {
-          state: 'connecting',
-          label: 'Connecting to camera\u2026',
-          hint:  'Make sure the camera is powered on and within range.',
-        };
-      }
-      if (conn === 'RECONNECTING' || conn === 'RETRYING') {
-        return {
-          state: 'connecting',
-          label: 'Reconnecting\u2026',
-          hint:  'Lost connection \u2014 trying again automatically. No action needed.',
-        };
-      }
-      if (conn === 'AUTHENTICATING') {
-        return {
-          state: 'connecting',
-          label: 'Authenticating\u2026',
-          hint:  'Verifying your GoPro credentials \u2014 this only takes a moment.',
-        };
-      }
-
-      // User-initiated pause
-      if (conn === 'PAUSED' || conn === 'PAUSED_USER') {
-        return {
-          state: 'paused',
-          label: 'Stream paused',
-          hint:  'Press \u00ABP\u00BB or click Resume to start the live stream again.',
-        };
-      }
-
-      // Credential / auth errors
-      if (conn === 'AUTH_FAILED') {
-        return {
-          state: 'error',
-          label: 'Authentication failed',
-          hint:  'Your camera rejected the credentials. Re-run the Setup wizard to fix this.',
-        };
-      }
-      if (conn === 'NO_CREDENTIALS') {
-        return {
-          state: 'error',
-          label: 'Camera credentials not found',
-          hint:  'Go to the Setup page and run the COHN Setup Wizard to configure your camera.',
-        };
-      }
-      if (conn === 'TIMEOUT') {
-        return {
-          state: 'error',
-          label: 'Connection timed out',
-          hint:  'The camera took too long to respond. Check it is powered on and press \u00ABR\u00BB to reconnect.',
-        };
-      }
-
-      // Generic error / failed
-      if (conn === 'ERROR' || conn === 'FAILED') {
-        return {
-          state: 'error',
-          label: 'Connection error',
-          hint:  this._friendlyError(lastError) ||
-                 'Check that your camera is on and reachable, then press \u00ABR\u00BB to reconnect.',
-        };
-      }
-
-      // Connected / streaming
-      if (conn === 'STREAMING' || conn === 'CONNECTED') {
-        if (isFrozen || pipe === 'FREEZE_FRAME') {
-          return {
-            state: 'freeze_frame',
-            label: 'Switching connection\u2026',
-            hint:  'Brief pause while the app switches to the best available connection.',
-          };
-        }
-        if (pipe === 'STREAMING') {
-          return { state: 'streaming', label: 'Live \u2014 Streaming', hint: '' };
-        }
-        if (pipe === 'STARTING' || pipe === 'STOPPED' || pipe === 'INITIALIZING') {
-          return {
-            state: 'connecting',
-            label: 'Starting video pipeline\u2026',
-            hint:  'Connected to camera \u2014 setting up the video stream.',
-          };
-        }
-        if (pipe === 'PAUSED') {
-          return {
-            state: 'paused',
-            label: 'Stream paused',
-            hint:  'Camera connected. Press \u00ABP\u00BB to resume live streaming.',
-          };
-        }
-        if (pipe === 'ERROR') {
-          return {
-            state: 'error',
-            label: 'Video pipeline error',
-            hint:  'The video stream stopped unexpectedly. Press \u00ABR\u00BB to reconnect.',
-          };
-        }
-        // Connected, unknown pipeline state
-        return {
-          state: 'connecting',
-          label: 'Camera connected',
-          hint:  'Preparing video stream\u2026',
-        };
-      }
-
-      // Catch-all: prettify the raw state name for display
-      var pretty = conn.charAt(0) + conn.slice(1).toLowerCase().replace(/_/g, ' ');
-      return {
-        state: 'paused',
-        label: pretty,
-        hint:  'Unexpected state. Try reconnecting (\u00ABR\u00BB) if this persists.',
-      };
-    },
-
-    // ── Sanitise a raw Python exception string for user display ──
-    _friendlyError(rawError) {
-      if (!rawError) return '';
-      var e = rawError.toLowerCase();
-      if (e.indexOf('connection refused') >= 0 || e.indexOf('winerror 10061') >= 0)
-        return 'Unable to reach the camera \u2014 check USB or Wi\u2011Fi connection.';
-      if (e.indexOf('timed out') >= 0 || e.indexOf('timeout') >= 0)
-        return 'Camera took too long to respond \u2014 check it is powered on.';
-      if (e.indexOf('network unreachable') >= 0 || e.indexOf('no route to host') >= 0)
-        return 'Network unreachable \u2014 check your Wi\u2011Fi or USB cable.';
-      if (e.indexOf('connection reset') >= 0 || e.indexOf('broken pipe') >= 0)
-        return 'Connection was interrupted \u2014 trying to reconnect automatically.';
-      if (e.indexOf('401') >= 0 || e.indexOf('unauthorized') >= 0 || e.indexOf('credentials') >= 0)
-        return 'Authentication failed \u2014 re-run the Setup wizard to refresh credentials.';
-      if (e.indexOf('no such device') >= 0 || e.indexOf('device not found') >= 0)
-        return 'Camera not detected \u2014 try unplugging and replugging the USB cable.';
-      if (e.indexOf('permission denied') >= 0 || e.indexOf('access is denied') >= 0)
-        return 'Permission denied \u2014 another app may be using the camera.';
-      return 'Connection error \u2014 check your camera is on and try reconnecting (\u00ABR\u00BB).';
-    },
-
-    // ── Format raw camera model string for display ──
-    // "GoPro@192.168.1.50" → "GoPro (192.168.1.50)"
-    _friendlyCameraModel(raw) {
-      if (!raw) return '';
-      var idx = raw.indexOf('@');
-      if (idx >= 0) {
-        var name = raw.slice(0, idx).trim();
-        var addr = raw.slice(idx + 1).trim();
-        return addr ? name + ' (' + addr + ')' : name;
-      }
-      return raw;
     },
 
     _updateUptime() {
@@ -2437,23 +2485,11 @@ function dashboard() {
       this.uptime = h > 0 ? h + 'h ' + m + 'm ' + sec + 's' : m > 0 ? m + 'm ' + sec + 's' : sec + 's';
     },
 
-    // ── Transport timeline recording ──
-    _recordTimeline() {
-      var type = 'none';
-      if (this.status.transport) {
-        var t = this.status.transport.toLowerCase().replace(' ', '_');
-        if (t === 'usb') type = 'usb';
-        else if (t === 'cohn') type = 'cohn';
-        else if (t === 'wifi_ap' || t === 'wifi') type = 'wifi';
-      }
-      this._timelineId++;
-      this.transportTimeline.push({ id: this._timelineId, type: type, label: this.status.transport || 'None', weight: 1 });
-      if (this.transportTimeline.length > 120) this.transportTimeline.shift();
-    },
-
     // ── Camera controls ──
-    setResolution() { apiPost('/api/camera/resolution', { resolution: this.controls.resolution }); },
-    setFov() { apiPost('/api/camera/fov', { fov: this.controls.fov }); },
+    setResolution() {
+      this._act('/api/camera/resolution', { resolution: this.controls.resolution }, 'Now ' + this.controls.resolution);
+    },
+    setFov() { this._act('/api/camera/fov', { fov: this.controls.fov }, 'Field of view changed'); },
 
     // ── Transport ──
     moveTransport(idx, dir) {
@@ -2462,17 +2498,17 @@ function dashboard() {
       if (target < 0 || target >= arr.length) return;
       var tmp = arr[idx]; arr[idx] = arr[target]; arr[target] = tmp;
       this.transport.priority = arr.slice();
-      apiPost('/api/transport/priority', { priority: arr });
+      this._act('/api/transport/priority', { priority: arr.map(function (t) { return t.toLowerCase(); }) });
     },
-    switchTransport(name) { apiPost('/api/transport/switch', { transport: name }); },
+    switchTransport(name) { this._act('/api/transport/switch', { transport: name }, 'Switched to ' + this.transportLabel(name)); },
 
     // ── Settings ──
     saveSetting(key, value) {
       var body = {}; body[key] = value;
-      apiPost('/api/settings', body);
+      this._act('/api/settings', body);
     },
     saveAutoStart() {
-      apiPost('/api/settings/auto-start', { enabled: this.settings.auto_start });
+      this._act('/api/settings/auto-start', { enabled: this.settings.auto_start });
     },
 
     // ── Camera connection indicator helpers ──
@@ -2486,58 +2522,6 @@ function dashboard() {
       return 'cam-idle';  // paused / unknown
     },
 
-    // Returns the short text label for the camera status line in the sidebar
-    _camLabel() {
-      if (!this.sseConnected) return 'No Signal';
-      var s = this.status.state;
-      if (s === 'streaming')    return 'Camera Live';
-      if (s === 'connecting')   return 'Connecting\u2026';
-      if (s === 'freeze_frame') return 'Switching\u2026';
-      if (s === 'error')        return 'Camera Error';
-      return 'No Camera';  // paused / idle
-    },
-
-    // Returns the tooltip text for the camera dot and brand dot
-    _camDotTitle() {
-      if (!this.sseConnected) return 'No signal \u2014 dashboard not connected to app';
-      var s = this.status.state;
-      if (s === 'streaming')    return 'GoPro is live \u2014 streaming to virtual camera';
-      if (s === 'connecting')   return 'Connecting to GoPro\u2026';
-      if (s === 'freeze_frame') return 'Switching transport \u2014 brief pause';
-      if (s === 'error')        return (this.status.hint || 'Camera connection error');
-      return 'No camera detected \u2014 plug in USB or enable WiFi';
-    },
-
-    // ── SSE connection indicator helpers ──
-    // Returns CSS class for the live-feed dot: 'connected' | 'reconnecting' | 'disconnected'
-    _sseDotClass() {
-      if (this.sseConnected) return 'connected';
-      if (this._sseAttempts > 0) return 'reconnecting';
-      return 'disconnected';  // initial state — never yet connected
-    },
-
-    // Short label shown next to the SSE dot in the sidebar footer
-    _sseStatusLabel() {
-      if (this.sseConnected) return 'Live';
-      if (this._sseAttempts > 0) {
-        return this.sseCountdown > 0
-          ? 'Reconnecting in ' + this.sseCountdown + 's\u2026'
-          : 'Reconnecting\u2026';
-      }
-      return 'Connecting\u2026';
-    },
-
-    // Tooltip text for the SSE indicator
-    _sseStatusTitle() {
-      if (this.sseConnected) return 'Dashboard live feed active';
-      if (this._sseAttempts > 0) {
-        return this.sseCountdown > 0
-          ? 'Connection lost \u2014 retrying in ' + this.sseCountdown + 's'
-          : 'Reconnecting to dashboard\u2026';
-      }
-      return 'Connecting to dashboard\u2026';
-    },
-
     // ── Export diagnostics ──
     exportDiagnostics() {
       var payload = {
@@ -2548,11 +2532,7 @@ function dashboard() {
         frame_drops: this.diagnostics.frame_drops,
         status: JSON.parse(JSON.stringify(this.status)),
       };
-      var blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      var a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'gomaxwebcam-diagnostics-' + Date.now() + '.json';
-      a.click(); URL.revokeObjectURL(a.href);
+      this._saveFile('gomaxwebcam-diagnostics-' + Date.now() + '.json', JSON.stringify(payload, null, 2));
     },
 
     // ── Wizard ──
@@ -2579,7 +2559,7 @@ function dashboard() {
           }); }
           self.wizard.scan_done = true;
         })
-        .catch(function (e) { self.wizard.error = 'BLE scan failed: ' + (e.message || e); self.wizard.scan_done = true; })
+        .catch(function (e) { self.wizard.error = 'Bluetooth search failed: ' + (e.message || e); self.wizard.scan_done = true; })
         .finally(function () { self.wizard.scanning = false; });
     },
 

@@ -83,12 +83,12 @@ class TestGoProDeviceInfo:
             vendor_id=0x2672,
             product_id=0x0059,
             description="GoPro Hero 13",
-            serial_number="C3531350067212",
+            serial_number="C0000000000212",
             camera_ip="172.22.112.51",
             discovery_method=DiscoveryMethod.WMI,
         )
         s = str(info)
-        assert "C3531350067212" in s
+        assert "C0000000000212" in s
         assert "172.22.112.51" in s
         assert "WMI" in s
 
@@ -101,7 +101,7 @@ class TestGoProDeviceInfo:
 class TestComputeIpFromSerial:
     def test_hero13_serial(self):
         # Serial ending "212" → 172.22.112.51
-        assert compute_ip_from_serial("C3531350067212") == "172.22.112.51"
+        assert compute_ip_from_serial("C0000000000212") == "172.22.112.51"
 
     def test_serial_000(self):
         assert compute_ip_from_serial("ABC000") == "172.20.100.51"
@@ -130,7 +130,7 @@ class TestComputeIpFromSerial:
 
 class TestComputeSerialSuffix:
     def test_normal(self):
-        assert compute_serial_suffix("C3531350067212") == "212"
+        assert compute_serial_suffix("C0000000000212") == "212"
 
     def test_short(self):
         assert compute_serial_suffix("12") is None
@@ -149,7 +149,7 @@ class TestComputeSerialSuffix:
 
 class TestParseVidPid:
     def test_standard_format(self):
-        vid, pid = parse_vid_pid(r"USB\VID_2672&PID_0059\C3531350067212")
+        vid, pid = parse_vid_pid(r"USB\VID_2672&PID_0059\C0000000000212")
         assert vid == 0x2672
         assert pid == 0x0059
 
@@ -187,13 +187,13 @@ class TestParseVidPid:
 class TestExtractSerial:
     def test_composite_device(self):
         serial = extract_serial_from_device_id(
-            r"USB\VID_2672&PID_0059\C3531350067212"
+            r"USB\VID_2672&PID_0059\C0000000000212"
         )
-        assert serial == "C3531350067212"
+        assert serial == "C0000000000212"
 
     def test_child_interface_excluded(self):
         serial = extract_serial_from_device_id(
-            r"USB\VID_2672&PID_0059&MI_00\C3531350067212"
+            r"USB\VID_2672&PID_0059&MI_00\C0000000000212"
         )
         assert serial is None
 
@@ -205,9 +205,9 @@ class TestExtractSerial:
 
     def test_double_backslash(self):
         serial = extract_serial_from_device_id(
-            "USB\\\\VID_2672&PID_0059\\\\C3531350067212"
+            "USB\\\\VID_2672&PID_0059\\\\C0000000000212"
         )
-        assert serial == "C3531350067212"
+        assert serial == "C0000000000212"
 
     def test_too_few_parts(self):
         serial = extract_serial_from_device_id("USB")
@@ -226,7 +226,7 @@ class TestEnumerateViaWmi:
     def wmi_output_single(self):
         """Simulated PowerShell output for a single GoPro device."""
         return json.dumps({
-            "DeviceID": r"USB\VID_2672&PID_0059\C3531350067212",
+            "DeviceID": r"USB\VID_2672&PID_0059\C0000000000212",
             "Name": "GoPro Hero 13 Black",
             "Description": "GoPro Hero 13 Black",
         })
@@ -236,7 +236,7 @@ class TestEnumerateViaWmi:
         """Simulated output with composite + child interface entries."""
         return json.dumps([
             {
-                "DeviceID": r"USB\VID_2672&PID_0059\C3531350067212",
+                "DeviceID": r"USB\VID_2672&PID_0059\C0000000000212",
                 "Name": "GoPro Hero 13 Black",
                 "Description": "GoPro Hero 13 Black",
             },
@@ -257,7 +257,7 @@ class TestEnumerateViaWmi:
         assert len(devices) == 1
         assert devices[0].vendor_id == 0x2672
         assert devices[0].product_id == 0x0059
-        assert devices[0].serial_number == "C3531350067212"
+        assert devices[0].serial_number == "C0000000000212"
         assert devices[0].camera_ip == "172.22.112.51"
         assert devices[0].serial_suffix == "212"
         assert devices[0].description == "GoPro Hero 13 Black"
@@ -273,7 +273,7 @@ class TestEnumerateViaWmi:
         assert len(devices) == 2
         # Both should have the serial from the composite entry
         for d in devices:
-            assert d.serial_number == "C3531350067212"
+            assert d.serial_number == "C0000000000212"
             assert d.camera_ip == "172.22.112.51"
 
     @patch("sys.platform", "win32")
@@ -330,7 +330,7 @@ class TestEnumerateViaPnputil:
     @pytest.fixture
     def pnputil_output(self):
         return (
-            "Instance ID:    USB\\VID_2672&PID_0059\\C3531350067212\r\n"
+            "Instance ID:    USB\\VID_2672&PID_0059\\C0000000000212\r\n"
             "Device Description:    GoPro Hero 13 Black\r\n"
             "Class Name:            USB\r\n"
             "\r\n"
@@ -347,7 +347,7 @@ class TestEnumerateViaPnputil:
         devices = _enumerate_via_pnputil_sync()
         assert len(devices) == 2
         assert devices[0].vendor_id == 0x2672
-        assert devices[0].serial_number == "C3531350067212"
+        assert devices[0].serial_number == "C0000000000212"
         assert devices[0].camera_ip == "172.22.112.51"
         assert devices[0].discovery_method == DiscoveryMethod.PNPUTIL
 
@@ -378,7 +378,7 @@ class TestEnumerateAsync:
             vendor_id=0x2672,
             product_id=0x0059,
             description="GoPro Hero 13 Black",
-            serial_number="C3531350067212",
+            serial_number="C0000000000212",
             serial_suffix="212",
             camera_ip="172.22.112.51",
             discovery_method=DiscoveryMethod.WMI,
@@ -389,7 +389,7 @@ class TestEnumerateAsync:
         ):
             result = await enumerate_usb_gopro_devices()
         assert len(result) == 1
-        assert result[0].serial_number == "C3531350067212"
+        assert result[0].serial_number == "C0000000000212"
 
     @pytest.mark.anyio
     @patch("sys.platform", "win32")
@@ -453,7 +453,7 @@ class TestFindGoProDevice:
         d2 = GoProDeviceInfo(
             product_id=0x0059,
             description="Composite",
-            serial_number="C3531350067212",
+            serial_number="C0000000000212",
         )
         with patch(
             "gomaxwebcam.discovery.enumerate_usb_gopro_devices",
@@ -506,7 +506,7 @@ class TestUSBTransportDiscoverWithEnumeration:
             vendor_id=0x2672,
             product_id=0x0059,
             description="GoPro Hero 13 Black",
-            serial_number="C3531350067212",
+            serial_number="C0000000000212",
             serial_suffix="212",
             camera_ip="172.22.112.51",
         )
@@ -521,7 +521,7 @@ class TestUSBTransportDiscoverWithEnumeration:
 
         assert result is True
         assert transport.serial == "212"
-        assert transport.stats.camera_serial == "C3531350067212"
+        assert transport.stats.camera_serial == "C0000000000212"
         assert transport.stats.camera_model == "GoPro Hero 13 Black"
         assert transport.device_info is device
 
@@ -533,7 +533,7 @@ class TestUSBTransportDiscoverWithEnumeration:
         transport = USBTransport(serial="999")
 
         device = GoProDeviceInfo(
-            serial_number="C3531350067212",
+            serial_number="C0000000000212",
             serial_suffix="212",
             camera_ip="172.22.112.51",
         )
@@ -551,22 +551,17 @@ class TestUSBTransportDiscoverWithEnumeration:
         assert transport.serial == "999"
 
     @pytest.mark.anyio
-    async def test_discover_works_without_enumeration(self):
-        """discover() should succeed even if USB enumeration finds nothing."""
-        from gomaxwebcam.transport.usb import USBTransport
+    @patch("sys.platform", "win32")
+    async def test_no_camera_is_reported_at_once(self):
+        """Without a GoPro on the USB bus, discover() fails with a next step."""
+        from gomaxwebcam.transport.usb import NOT_FOUND_MESSAGE, USBTransport
 
         transport = USBTransport(serial="123")
-
-        mock_wired = MagicMock()
         with patch(
-            "gomaxwebcam.discovery.find_gopro_device",
-            new_callable=AsyncMock,
-            return_value=None,
-        ), patch.dict("sys.modules", {"open_gopro": MagicMock(WiredGoPro=mock_wired)}):
-            result = await transport.discover()
-
-        assert result is True
-        assert transport.device_info is None
+            "gomaxwebcam.discovery.find_gopro_device", new_callable=AsyncMock, return_value=None,
+        ):
+            assert await transport.discover() is False
+        assert transport.stats.last_error == NOT_FOUND_MESSAGE
 
     @pytest.mark.anyio
     async def test_discover_survives_enumeration_error(self):

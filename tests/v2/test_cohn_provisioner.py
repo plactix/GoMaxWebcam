@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from gomaxwebcam.ble.cohn import COHNProvisioner, COHNCredentials, COHNState, WiFiNetwork
-from gomaxwebcam.ble.uuids import COHN_FEATURE_ID, WIFI_CONNECT, COHN_GET_STATUS
+from gomaxwebcam.ble.uuids import FEATURE_ID_NETWORK_MGMT, WIFI_CONNECT_NEW, COHN_GET_STATUS
 
 
 # ---------------------------------------------------------------------------
@@ -34,6 +34,7 @@ class MockBLEClient:
     def __init__(self):
         self.write_network_management = AsyncMock(return_value=None)
         self.write_command = AsyncMock(return_value=None)
+        self.write_query = AsyncMock(return_value=None)
         self.read_wifi_ssid = AsyncMock(return_value="GoPro-1234")
         self.read_wifi_password = AsyncMock(return_value="abc123")
         self.is_connected = True
@@ -126,8 +127,8 @@ class TestWiFiConnectEncoding:
         request = provisioner._encode_wifi_connect_request("MyWiFi", "password123")
 
         # Should start with feature_id and action_id
-        assert request[0] == COHN_FEATURE_ID
-        assert request[1] == WIFI_CONNECT
+        assert request[0] == FEATURE_ID_NETWORK_MGMT
+        assert request[1] == WIFI_CONNECT_NEW
 
         # Rest should contain protobuf-encoded SSID and password
         payload = request[2:]
@@ -222,7 +223,7 @@ class TestWiFiStatusDecoding:
 class TestCertificateDecoding:
     def test_decode_certificate(self, provisioner):
         pem = b"-----BEGIN CERTIFICATE-----\nMIIBkTCC...\n-----END CERTIFICATE-----"
-        response = bytes([0xF5, 0x03]) + COHNProvisioner._encode_length_delimited(1, pem)
+        response = bytes([0xF5, 0xEE]) + COHNProvisioner._encode_length_delimited(2, pem)
 
         cert = provisioner._decode_certificate_response(response)
         assert "BEGIN CERTIFICATE" in cert
@@ -234,7 +235,7 @@ class TestCertificateDecoding:
 
     def test_decode_missing_cert(self, provisioner):
         # Response with no cert field
-        response = bytes([0xF5, 0x03]) + COHNProvisioner._encode_varint_field(2, 0)
+        response = bytes([0xF5, 0xEE]) + COHNProvisioner._encode_varint_field(1, 0)
         cert = provisioner._decode_certificate_response(response)
         assert cert == ""
 
@@ -249,10 +250,10 @@ class TestCOHNStatusDecoding:
         response = (
             bytes([0xF5, 0x01])
             + COHNProvisioner._encode_varint_field(1, 1)  # enabled
-            + COHNProvisioner._encode_length_delimited(2, b"192.168.1.50")  # IP
+            + COHNProvisioner._encode_length_delimited(5, b"192.168.1.50")  # IP
             + COHNProvisioner._encode_length_delimited(3, b"gopro")  # username
             + COHNProvisioner._encode_length_delimited(4, b"CamPass123")  # password
-            + COHNProvisioner._encode_length_delimited(5, b"HomeWiFi")  # SSID
+            + COHNProvisioner._encode_length_delimited(7, b"HomeWiFi")  # SSID
         )
 
         provisioner._decode_cohn_status(response)
@@ -372,39 +373,23 @@ class TestProvisionFlow:
     @pytest.mark.anyio
     async def test_provision_full_success(self, provisioner, mock_ble):
         """Full provisioning flow: WiFi → cert → status."""
-        # Build responses for each step
-        wifi_connect_ack = b"\xF5\x04\x00"
-        wifi_status_connected = (
-            bytes([0xF5, 0x05])
+        length_delimited = COHNProvisioner._encode_length_delimited
+        mock_ble.write_network_management = AsyncMock(return_value=b"\x02\x85\x00")
+        mock_ble.write_command = AsyncMock(return_value=bytes([0xF1, 0xE7, 0x08, 0x01]))
+        certificate = bytes([0xF5, 0xEE]) + length_delimited(
+            2, b"-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
+        status = (
+            bytes([0xF5, 0xEF])
             + COHNProvisioner._encode_varint_field(1, 1)
-            + COHNProvisioner._encode_length_delimited(2, b"192.168.1.100")
-        )
-        cert_response = (
-            bytes([0xF5, 0x03])
-            + COHNProvisioner._encode_length_delimited(1, b"-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
-        )
-        cohn_status = (
-            bytes([0xF5, 0x01])
-            + COHNProvisioner._encode_varint_field(1, 1)
-            + COHNProvisioner._encode_length_delimited(2, b"192.168.1.100")
-            + COHNProvisioner._encode_length_delimited(3, b"gopro")
-            + COHNProvisioner._encode_length_delimited(4, b"CamPass")
-            + COHNProvisioner._encode_length_delimited(5, b"TestNet")
+            + length_delimited(3, b"gopro")
+            + length_delimited(4, b"CamPass")
+            + length_delimited(5, b"192.168.1.100")
+            + length_delimited(7, b"TestNet")
         )
 
-        # The provisioner calls write_network_management multiple times:
-        # 1. WiFi connect
-        # 2. WiFi status poll(s) - we return connected on first poll
-        # 3. Create certificate
-        # 4. Get COHN status
-        mock_ble.write_network_management = AsyncMock(
-            side_effect=[
-                wifi_connect_ack,
-                wifi_status_connected,
-                cert_response,
-                cohn_status,
-            ]
-        )
+        async def query(request):
+            return certificate if request[1] == 0x6E else status
+        mock_ble.write_query = AsyncMock(side_effect=query)
 
         creds = await provisioner.provision(
             ssid="TestNet",
@@ -424,20 +409,10 @@ class TestProvisionFlow:
     @pytest.mark.anyio
     async def test_provision_cert_failure(self, provisioner, mock_ble):
         """If certificate creation fails, provisioning should fail."""
-        wifi_connect_ack = b"\xF5\x04\x00"
-        wifi_status_connected = (
-            bytes([0xF5, 0x05])
-            + COHNProvisioner._encode_varint_field(1, 1)
-            + COHNProvisioner._encode_length_delimited(2, b"192.168.1.100")
-        )
-
-        mock_ble.write_network_management = AsyncMock(
-            side_effect=[
-                wifi_connect_ack,
-                wifi_status_connected,
-                None,  # cert creation fails
-            ]
-        )
+        mock_ble.write_network_management = AsyncMock(return_value=b"\x02\x85\x00")
+        mock_ble.write_query = AsyncMock(return_value=(
+            bytes([0xF5, 0xEF]) + COHNProvisioner._encode_length_delimited(5, b"192.168.1.100")
+        ))
 
         creds = await provisioner.provision(ssid="TestNet", password="pass123")
 
@@ -453,11 +428,11 @@ class TestGetStatus:
     @pytest.mark.anyio
     async def test_get_status_success(self, provisioner, mock_ble):
         status_response = (
-            bytes([0xF5, 0x01])
+            bytes([0xF5, 0xEF])
             + COHNProvisioner._encode_varint_field(1, 1)
-            + COHNProvisioner._encode_length_delimited(2, b"10.0.0.50")
+            + COHNProvisioner._encode_length_delimited(5, b"10.0.0.50")
         )
-        mock_ble.write_network_management = AsyncMock(return_value=status_response)
+        mock_ble.write_query = AsyncMock(return_value=status_response)
 
         creds = await provisioner.get_status()
 
@@ -466,7 +441,7 @@ class TestGetStatus:
 
     @pytest.mark.anyio
     async def test_get_status_no_response(self, provisioner, mock_ble):
-        mock_ble.write_network_management = AsyncMock(return_value=None)
+        mock_ble.write_query = AsyncMock(return_value=None)
 
         creds = await provisioner.get_status()
         # Should not crash, returns default credentials
@@ -481,21 +456,21 @@ class TestGetStatus:
 class TestClearCertificate:
     @pytest.mark.anyio
     async def test_clear_cert_success(self, provisioner, mock_ble):
-        mock_ble.write_network_management = AsyncMock(return_value=b"\xF5\x04\x00")
+        mock_ble.write_command = AsyncMock(return_value=b"\xF5\x04\x00")
 
         result = await provisioner.clear_certificate()
         assert result is True
 
     @pytest.mark.anyio
     async def test_clear_cert_no_response(self, provisioner, mock_ble):
-        mock_ble.write_network_management = AsyncMock(return_value=None)
+        mock_ble.write_command = AsyncMock(return_value=None)
 
         result = await provisioner.clear_certificate()
         assert result is False
 
     @pytest.mark.anyio
     async def test_clear_cert_error(self, provisioner, mock_ble):
-        mock_ble.write_network_management = AsyncMock(
+        mock_ble.write_command = AsyncMock(
             side_effect=Exception("BLE error")
         )
 

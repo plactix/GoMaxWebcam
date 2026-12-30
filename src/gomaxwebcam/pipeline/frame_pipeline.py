@@ -53,13 +53,13 @@ import threading
 import time
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Optional, Callable
+from typing import Callable, Optional
 
 import numpy as np
 
-from gomaxwebcam.pipeline.decode import UDPDecoder, DecodeStats
-from gomaxwebcam.pipeline.virtual_camera_sink import VirtualCameraSink
-from gomaxwebcam.transport.base import Transport, TransportState, StreamInfo
+from gomaxwebcam.pipeline.decode import UDPDecoder
+from gomaxwebcam.pipeline.virtual_camera_sink import HEIGHT, WIDTH, VirtualCameraSink
+from gomaxwebcam.transport.base import StreamInfo, Transport
 
 log = logging.getLogger("gomaxwebcam.pipeline")
 
@@ -253,6 +253,14 @@ class FramePipeline:
         self._hidden: bool = False
         self._blank_frame: Optional[np.ndarray] = None  # cached blank frame
 
+        # Paused: the output keeps showing the frame from when it was paused
+        self._paused: bool = False
+        self._live_frame: Optional[np.ndarray] = None  # newest decoded frame
+
+        # Plain-language reason the decoder cannot run, or ""
+        self.last_error: str = ""
+        self._stream_started_at: float = 0.0
+
         # Callbacks
         self.on_state_change: Optional[Callable[[PipelineState], None]] = None
         self.on_freeze: Optional[Callable[[], None]] = None
@@ -280,6 +288,44 @@ class FramePipeline:
     @property
     def is_frozen(self) -> bool:
         return self._state == PipelineState.FREEZE_FRAME
+
+    @property
+    def is_paused(self) -> bool:
+        return self._paused
+
+    @property
+    def is_hidden(self) -> bool:
+        return self._hidden
+
+    @property
+    def has_video(self) -> bool:
+        """True once the current stream has delivered a frame."""
+        return self._decoder is not None and self._decoder.stats.frames_decoded > 0
+
+    @property
+    def waiting_for_first_frame(self) -> bool:
+        """True while the current stream has not delivered a frame yet."""
+        return self._decoder is not None and self._decoder.stats.frames_decoded == 0
+
+    @property
+    def seconds_without_video(self) -> float:
+        """Time since the last frame, or since the stream was started."""
+        if self._decoder is None:
+            return 0.0
+        since_start = time.monotonic() - self._stream_started_at
+        if not self.has_video:
+            return since_start
+        return min(since_start, self._decoder.stats.snapshot()["last_frame_age"] or 0.0)
+
+    @property
+    def output_available(self) -> bool:
+        """True when a virtual camera is receiving the picture."""
+        return self._vcam_sink is not None and self._vcam_sink.output_available
+
+    @property
+    def output_device(self) -> str:
+        """Name of the virtual camera to pick in other apps, or ""."""
+        return self._vcam_sink.output_device if self._vcam_sink is not None else ""
 
     @property
     def decoder(self) -> Optional[UDPDecoder]:
@@ -322,18 +368,11 @@ class FramePipeline:
 
             # Create the decoder, wired to push frames into the vcam sink
             # pixel_format defaults to "bgr24" matching v1's ffmpeg output
-            self._decoder = UDPDecoder(
-                udp_port=stream_info.port,
-                width=stream_info.width,
-                height=stream_info.height,
-                pixel_format=self._config.pixel_format,
-                on_frame=self._on_decoded_frame,
-                on_error=self._on_decoder_error,
-                on_stopped=self._on_decoder_stopped,
-            )
+            self._decoder = self._make_decoder(stream_info)
 
             # Start virtual camera sink first (opens device, starts consumer thread)
-            if not self._vcam_sink.start():
+            # A missing device must not cost the user the preview.
+            if not self._vcam_sink.start(allow_preview_only=True):
                 log.error("Failed to start virtual camera sink")
                 self._set_state(PipelineState.ERROR)
                 return False
@@ -361,6 +400,21 @@ class FramePipeline:
             await self._cleanup()
             self._set_state(PipelineState.ERROR)
             return False
+
+    def _make_decoder(self, stream_info: StreamInfo) -> UDPDecoder:
+        """Create a decoder that delivers frames at the virtual camera's size."""
+        self.last_error = ""
+        self._stream_started_at = time.monotonic()
+        return UDPDecoder(
+            udp_port=stream_info.port,
+            width=WIDTH,
+            height=HEIGHT,
+            pixel_format=self._config.pixel_format,
+            on_frame=self._on_decoded_frame,
+            on_error=self._on_decoder_error,
+            on_stopped=self._on_decoder_stopped,
+            host=stream_info.host or "0.0.0.0",
+        )
 
     async def start_from_transport(self, transport: Transport) -> bool:
         """Start the pipeline by first starting the transport stream.
@@ -445,20 +499,13 @@ class FramePipeline:
 
         # Step 1: Stop old decoder (produces no more frames, vcam freezes)
         if self._decoder is not None:
-            self._decoder.stop()
-            self._decoder = None
+            old, self._decoder = self._decoder, None
+            old._on_stopped = None  # An intended stop is not a lost stream
+            await asyncio.to_thread(old.stop)
 
         # Step 2: Create new decoder wired to existing vcam sink
         try:
-            self._decoder = UDPDecoder(
-                udp_port=stream_info.port,
-                width=stream_info.width,
-                height=stream_info.height,
-                pixel_format=self._config.pixel_format,
-                on_frame=self._on_decoded_frame,
-                on_error=self._on_decoder_error,
-                on_stopped=self._on_decoder_stopped,
-            )
+            self._decoder = self._make_decoder(stream_info)
 
             # Step 3: Start new decoder
             if not self._decoder.start():
@@ -487,7 +534,7 @@ class FramePipeline:
         prevent deterministic GC of decoder state and numpy buffers.
         """
         if self._decoder is not None:
-            self._decoder.stop()
+            await asyncio.to_thread(self._decoder.stop)
             # Clear decoder callbacks to break reference cycle
             self._decoder._on_frame = None
             self._decoder._on_error = None
@@ -495,7 +542,7 @@ class FramePipeline:
             self._decoder = None
 
         if self._vcam_sink is not None:
-            self._vcam_sink.stop()
+            await asyncio.to_thread(self._vcam_sink.stop)
             self._vcam_sink = None
 
         # Clear pipeline callbacks to break cycle with CameraManager
@@ -503,6 +550,7 @@ class FramePipeline:
         self.on_freeze = None
         self.on_unfreeze = None
         self._blank_frame = None
+        self._live_frame = None
 
     # -- Frame delivery callback (called from decode thread) --
 
@@ -522,12 +570,11 @@ class FramePipeline:
         """
         if self._vcam_sink is not None:
             if self._hidden:
-                # Reuse cached blank frame to avoid 6MB allocation per frame at 30fps
-                if self._blank_frame is None or self._blank_frame.shape != frame.shape:
-                    self._blank_frame = np.zeros_like(frame)
-                self._vcam_sink.submit_frame(self._blank_frame)
-            else:
+                self._vcam_sink.submit_frame(self._get_blank_frame(frame.shape))
+            elif not self._paused:
                 self._vcam_sink.submit_frame(frame)
+            if not self._paused:
+                self._live_frame = frame
 
             # Track freeze→unfreeze transitions
             if self._was_frozen:
@@ -540,6 +587,12 @@ class FramePipeline:
                     except Exception:
                         log.exception("Error in on_unfreeze callback")
 
+    def _get_blank_frame(self, shape: tuple = (HEIGHT, WIDTH, 3)) -> np.ndarray:
+        """A cached black frame (a new one would cost 6 MB, 30 times a second)."""
+        if self._blank_frame is None or self._blank_frame.shape != shape:
+            self._blank_frame = np.zeros(shape, dtype=np.uint8)
+        return self._blank_frame
+
     def _on_decoder_error(self, error: Exception) -> None:
         """Callback from UDPDecoder on fatal decode error.
 
@@ -547,6 +600,7 @@ class FramePipeline:
         reconnection. The vcam sink continues pushing freeze-frames.
         """
         log.error("Decoder fatal error: %s", error)
+        self.last_error = str(error)
         if not self._was_frozen and self._state == PipelineState.STREAMING:
             self._was_frozen = True
             self._set_state(PipelineState.FREEZE_FRAME)
@@ -640,6 +694,9 @@ class FramePipeline:
         Safe to call from any thread.
         """
         self._hidden = True
+        if self._vcam_sink is not None:
+            # Act now even when no frames are arriving (frozen or paused)
+            self._vcam_sink.submit_frame(self._get_blank_frame())
         log.info("Pipeline: virtual camera output hidden (blank frames)")
 
     def show(self) -> None:
@@ -651,7 +708,21 @@ class FramePipeline:
         Safe to call from any thread.
         """
         self._hidden = False
+        if self._vcam_sink is not None and self._live_frame is not None:
+            self._vcam_sink.submit_frame(self._live_frame)
         log.info("Pipeline: virtual camera output restored (live frames)")
+
+    # -- Pause (freeze the picture on purpose) --
+
+    def pause(self) -> None:
+        """Hold the current picture until resume(). Safe from any thread."""
+        self._paused = True
+        log.info("Pipeline: paused (holding the current picture)")
+
+    def resume(self) -> None:
+        """Go back to live video. Safe from any thread."""
+        self._paused = False
+        log.info("Pipeline: resumed (live video)")
 
     # -- State --
 

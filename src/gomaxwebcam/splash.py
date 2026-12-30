@@ -62,7 +62,7 @@ def _try_pil_splash(
 ) -> Optional[np.ndarray]:
     """Generate splash frame using PIL/Pillow."""
     try:
-        from PIL import Image, ImageDraw, ImageFont
+        from PIL import Image, ImageDraw
     except ImportError:
         log.debug("PIL not available, using plain splash")
         return None
