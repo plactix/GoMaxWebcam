@@ -277,6 +277,8 @@ class CameraTest:
         if model:
             self.camera.update(model=str(model)[:40], model_source="camera")
         self.camera["firmware"] = str(firmware or "")[:40]
+        with suppress(Exception):  # Nice to know, never a reason to fail
+            self.camera["lens"] = await self._transport.gopro_handle.lens()
         assert model and firmware, "The camera answered but did not say its model and firmware."
         return f"{model}, firmware {firmware}"
 

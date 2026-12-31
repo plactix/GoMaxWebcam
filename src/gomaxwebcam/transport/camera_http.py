@@ -41,6 +41,13 @@ NO_SUCH_SETTING = 99
 # Status IDs in /gopro/camera/state (Open GoPro specification)
 STATUS_BUSY = "8"
 STATUS_ENCODING = "10"
+STATUS_LENS = "105"
+
+#: Values of STATUS_LENS. Older cameras do not report it.
+LENS_NAMES: dict[int, str] = {
+    0: "standard", 1: "Max Lens Mod", 2: "Max Lens Mod 2.0", 3: "Max Lens Mod 2.5",
+    4: "Macro", 5: "Anamorphic", 6: "ND 4", 7: "ND 8", 8: "ND 16", 9: "ND 32",
+}
 
 #: Plain-language meaning of the "error" field in webcam responses.
 WEBCAM_ERRORS: dict[int, str] = {
@@ -246,6 +253,15 @@ class CameraHttpClient:
                 f"The camera at {self.ip_address} is not responding."
             ) from exc
         self._is_open = True
+
+    async def lens(self) -> str:
+        """Name of the lens the camera says is fitted, or "" when it does not say."""
+        resp = await self.request("/gopro/camera/state")
+        status = _json_object(resp).get("status") if resp.is_success else None
+        value = status.get(STATUS_LENS) if isinstance(status, dict) else None
+        if not isinstance(value, int):
+            return ""
+        return LENS_NAMES.get(value, f"unknown lens {value}")
 
     async def _wait_until_ready(self) -> None:
         """Give a camera that is still starting up a few seconds to settle."""

@@ -165,3 +165,19 @@ async def test_the_camera_knows_its_model_better_than_the_tester():
     test, _ = await run(app, replugger(app))
     test.set_model("MAX")
     assert test.camera["model"] == "HERO13 Black"
+
+
+async def test_the_report_names_the_lens_and_works_without_it():
+    app = App()
+
+    async def lens():
+        return "Macro"
+
+    app.transport_manager.active_transport.gopro_handle.lens = lens
+    test, _ = await run(app, replugger(app))
+    assert test.report({})["camera"]["lens"] == "Macro"
+
+    app = App()  # A camera connection that cannot say
+    test, results = await run(app, replugger(app))
+    assert results["identify"] == "pass"
+    assert "lens" not in test.report({})["camera"]

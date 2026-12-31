@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The report of **Help test with your GoPro** names the lens the camera says is fitted, such as Macro (issue #1).
+
 ## 2.0.0
 
 A rewrite. v1 was called GoProBridge, was shipped as an .exe, and did not run reliably for many people who tried it.

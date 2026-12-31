@@ -25,6 +25,7 @@ Things that go wrong with real cameras can be switched on while it runs:
     curl http://127.0.0.1:18080/_fake/set?recording=1    camera is recording
     curl http://127.0.0.1:18080/_fake/set?silent_starts=1  next start reports success, sends nothing
     curl http://127.0.0.1:18080/_fake/set?battery=12
+    curl http://127.0.0.1:18080/_fake/set?lens=4         a macro lens is fitted
     curl http://127.0.0.1:18080/_fake/set?bad_res=7      this resolution fails to start
     curl "http://127.0.0.1:18080/_fake/set?model=HERO9 Black"
     curl http://127.0.0.1:18080/_fake/state              current state and request log
@@ -71,6 +72,7 @@ DEFAULT_KNOBS: dict[str, Any] = {
     "unplugged": False, "no_video": False, "delay": 0.0, "garbage": False,
     "http_error": False, "webcam_error": 0, "recording": False, "battery": 76,
     "start_delay": 1.6, "model": "HERO13 Black", "bad_res": 0, "silent_starts": 0,
+    "lens": 0,
 }
 
 
@@ -200,7 +202,7 @@ class FakeGoPro:
                 "1": 1, "8": 0, "10": encoding, "13": 42 if encoding else 0,
                 "29": "HomeWiFi", "30": "GP00000123", "34": 2150, "35": 5400,
                 "54": 61_000_000, "70": self.knobs["battery"],
-                "96": self.preset_group, "97": self.preset,
+                "96": self.preset_group, "97": self.preset, "105": self.knobs["lens"],
             },
             "settings": {"2": 1, "3": 8, "121": 0},
         }

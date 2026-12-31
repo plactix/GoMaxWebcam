@@ -158,3 +158,17 @@ async def test_https_camera_checks_password_and_certificate(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+async def test_the_lens_has_a_name(camera):
+    transport = await connected()
+    lens = transport.gopro_handle.lens
+    assert await lens() == "standard"
+    camera.knobs["lens"] = 4
+    assert await lens() == "Macro"
+    camera.knobs["lens"] = 77
+    assert await lens() == "unknown lens 77"
+    camera.knobs["lens"] = None  # Cameras that do not report it
+    assert await lens() == ""
+    camera.knobs["garbage"] = True
+    assert await lens() == ""

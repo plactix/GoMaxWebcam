@@ -173,3 +173,8 @@ def test_summary_survives_hostile_contents(tmp_path, capsys):
     assert max(map(len, captured.out.splitlines())) < 250
     assert "too large" in captured.err
     assert sorted(os.listdir(tmp_path)) == ["1.json", "2.json", "3.json", "big.json"]
+
+
+def test_the_lens_is_named_only_when_known():
+    assert "firmware H23.01.02.32.00, lens Macro\n" in camera_report.as_text(_report(lens="Macro"))
+    assert "lens" not in camera_report.as_text(_report(lens=""))

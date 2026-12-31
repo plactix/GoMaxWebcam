@@ -133,7 +133,8 @@ def _head(report: dict[str, Any]) -> list[str]:
         f"Report: {FORMAT} v{report['version']}, {report['date']}",
         f"App: {report['app_version']} ({system['run_from']}, Python {system['python']})",
         f"System: {system['os']}, {system['arch']}",
-        f"Camera: {camera.get('model') or 'unknown'}{chosen}, firmware {camera.get('firmware') or 'unknown'}",
+        f"Camera: {camera.get('model') or 'unknown'}{chosen}, firmware {camera.get('firmware') or 'unknown'}"
+        + (f", lens {camera['lens']}" if camera.get("lens") else ""),
         f"Connection: {', '.join(str(v) for v in report['connection'].values() if v) or 'none'}",
         f"Virtual camera: {output.get('name') or 'none'}",
     ]
