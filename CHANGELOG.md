@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.1
 
 - The report of **Help test with your GoPro** names the lens the camera says is fitted, such as Macro (issue #1).
 

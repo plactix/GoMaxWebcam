@@ -1,3 +1,3 @@
 # GoMaxWebcam v2: use a GoPro as a webcam
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"

@@ -26,7 +26,7 @@ Free and open source. No account and no telemetry; the video never leaves your P
 2. Open **Terminal** (or Command Prompt) and run:
 
    ```
-   python -m pip install https://github.com/plactix/GoMaxWebcam/archive/refs/tags/v2.0.0.zip
+   python -m pip install https://github.com/plactix/GoMaxWebcam/archive/refs/tags/v2.0.1.zip
    python -m gomaxwebcam
    ```
 
