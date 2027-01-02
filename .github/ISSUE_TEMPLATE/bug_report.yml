@@ -1,0 +1,89 @@
+name: Report a problem
+description: Something does not work, or works differently than you expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping! Please look at the [list of problems](https://github.com/plactix/GoMaxWebcam/blob/master/docs/INSTALL.md#problems) and the [Wi-Fi and Bluetooth help](https://github.com/plactix/GoMaxWebcam/blob/master/docs/WIRELESS.md#when-it-does-not-work) first. Your problem may already have an answer.
+
+        **Everything you write here is public.** Leave out names, passwords and anything else that is private.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead? If the app showed a message, copy its exact words.
+      placeholder: |
+        1. I plugged in the camera and …
+        2. I expected …
+        3. Instead, …
+    validations:
+      required: true
+  - type: input
+    id: camera
+    attributes:
+      label: GoPro model and firmware
+      description: In the app under Camera control, or on the camera under Preferences > About.
+      placeholder: HERO13 Black, H24.01.02.14.00
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: How was the camera connected?
+      multiple: true
+      options:
+        - USB cable
+        - Home Wi-Fi
+        - Bluetooth
+        - It never connected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: GoMaxWebcam version
+      description: At the top of the Settings page, or run `python -m gomaxwebcam --version`.
+      placeholder: 2.2.0
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Computer
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: dropdown
+    id: often
+    attributes:
+      label: How often does it happen?
+      options:
+        - Every time
+        - Sometimes
+        - Once so far
+  - type: input
+    id: apps
+    attributes:
+      label: Video app
+      description: If it is about the picture in another app.
+      placeholder: Zoom, Teams, OBS …
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        The last 50 lines or so help a lot. On Windows, paste this into the address bar of File Explorer and open `gomaxwebcam.log`:
+        `%LOCALAPPDATA%\GoMaxWebcam-v2\GoMaxWebcam-v2\Logs`
+
+        The app leaves serial numbers, Wi-Fi names and passwords out of the log. **It can still contain your Windows user name, addresses in your home network and the camera's Bluetooth address.** Replace those if you do not want to share them.
+      render: text
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: Screenshots, or the report from "Help test with your GoPro" in the app. You can drag pictures into this field.

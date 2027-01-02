@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Solve a common problem
+    url: https://github.com/plactix/GoMaxWebcam/blob/master/docs/INSTALL.md#problems
+    about: USB, picture, recording and video apps
+  - name: Help with Wi-Fi and Bluetooth
+    url: https://github.com/plactix/GoMaxWebcam/blob/master/docs/WIRELESS.md
+    about: Setup step by step, and what to do when it does not work

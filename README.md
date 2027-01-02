@@ -13,7 +13,7 @@
 Plug the camera in, start the app, and choose **GoMaxWebcam** as the camera in your video app.
 Free and open source. No account and no telemetry; the video never leaves your home network.
 
-[Install](#install-on-windows) · [Features](#features) · [Wi-Fi and Bluetooth setup](docs/WIRELESS.md) · [Problems](docs/INSTALL.md#problems)
+[Install](#install-on-windows) · [Features](#features) · [Wi-Fi and Bluetooth setup](docs/WIRELESS.md) · [Problems](docs/INSTALL.md#problems) · [Report a problem](#report-a-problem)
 
 > GoProBridge (v1) user? See [what changed and how to upgrade](CHANGELOG.md#upgrading-from-v1-goprobridge).
 
@@ -124,6 +124,22 @@ All steps, and what to do when it does not work: [docs/WIRELESS.md](docs/WIRELES
 | The camera is frozen | Hold its Mode button for 10 seconds, or take the battery out |
 
 More: [all problems](docs/INSTALL.md#problems) and [Wi-Fi and Bluetooth](docs/WIRELESS.md#when-it-does-not-work).
+
+## Report a problem
+
+Found a bug? **[Report it here](https://github.com/plactix/GoMaxWebcam/issues/new/choose)**. You need a free GitHub account. The form asks for what we need:
+
+- what you did, what you expected, and what happened instead, with the exact words of any message
+- your GoPro model and firmware, and how it was connected: USB, Wi-Fi or Bluetooth
+- the GoMaxWebcam version, from the Settings page, and your Windows, macOS or Linux version
+- if you can, the last lines of the [log file](docs/INSTALL.md#still-not-working)
+
+See first whether [someone reported it already](https://github.com/plactix/GoMaxWebcam/issues). If so, add your camera model there.
+
+**Reports are public.** The app leaves serial numbers, Wi-Fi names and passwords out of its log, but it can contain your
+Windows user name, addresses in your home network and the camera's Bluetooth address. Replace those if you want to.
+
+Ideas are welcome too, with the same link. Nothing is ever reported automatically.
 
 ## Options
 

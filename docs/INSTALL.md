@@ -154,8 +154,9 @@ You do not have to pair the GoPro in Windows first. The setup and everything tha
 
 ### Still not working?
 
-[Open an issue](https://github.com/plactix/GoMaxWebcam/issues) with your camera model, its firmware, your Windows version and
-what you saw. Remove anything private from logs first.
+[Report the problem](https://github.com/plactix/GoMaxWebcam/issues/new/choose). The form asks for your camera model, the version and what
+happened. Reports are public, and the log can contain your Windows user name, addresses in your home network and the camera's
+Bluetooth address, so replace those first if you do not want to share them.
 
 **Log file.** Windows: `%LOCALAPPDATA%\GoMaxWebcam-v2\GoMaxWebcam-v2\Logs\gomaxwebcam.log`. Start the app with
 `--debug` for more detail.

@@ -1,0 +1,16 @@
+name: Suggest an idea
+description: Something you would like GoMaxWebcam to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do?
+      description: Tell us what you want to achieve, and how you do it today. This is public.
+    validations:
+      required: true
+  - type: input
+    id: camera
+    attributes:
+      label: GoPro model
+      placeholder: HERO13 Black

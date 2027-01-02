@@ -1,7 +1,7 @@
 # Contributing
 
 The easiest way to help is **Help test with your GoPro** on the main screen: it tells us how your camera behaves.
-For problems, open an [issue](https://github.com/plactix/GoMaxWebcam/issues) with your camera model, Windows version and
+For problems, fill in the [form](https://github.com/plactix/GoMaxWebcam/issues/new/choose) with your camera model, Windows version and
 what you saw. Remove anything private from logs first.
 
 ## Development
