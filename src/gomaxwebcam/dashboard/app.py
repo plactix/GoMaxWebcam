@@ -52,6 +52,9 @@ log = logging.getLogger("gomaxwebcam.dashboard.app")
 #: Shown when the camera answers a command with an error or not at all
 CAMERA_FAILED = "The camera did not accept that. Check that it is on and not showing a menu."
 
+#: Camera files a browser can show
+MEDIA_TYPES = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "mp4": "video/mp4", "lrv": "video/mp4"}
+
 #: Stored when no certificate is known, so the camera's identity is not checked
 NO_CERTIFICATE = "none"
 REJOIN_TRIES = 4    # A second or more each, until the camera answers over Wi-Fi
@@ -388,11 +391,11 @@ def create_app(
         """
         body = await request.json()
         resolution = body.get("resolution", "")
-        valid = ("480p", "720p", "1080p")
-        if resolution not in valid:
+        from gomaxwebcam.config import VideoSection
+        if not VideoSection.is_resolution(resolution):
             return JSONResponse(
                 status_code=400,
-                content={"error": f"Invalid resolution. Must be one of: {valid}"},
+                content={"error": f"Invalid resolution. Must be one of: {tuple(VideoSection._RESOLUTION_CODES)}"},
             )
 
         # Persist to config
@@ -596,6 +599,11 @@ def create_app(
             cfg.dashboard.open_browser_on_start = bool(body["open_browser_on_start"])
         if "auto_start" in body:
             cfg.dashboard.auto_start = bool(body["auto_start"])
+        if isinstance(body.get("shortcuts"), dict):
+            cfg.dashboard.shortcuts = [
+                f"{action}={key}" for action, key in body["shortcuts"].items()
+                if re.fullmatch(r"[a-z]{1,20}", str(action)) and isinstance(key, str) and len(key) <= 30
+            ]
 
         cfg.save()
         log.info("Settings updated: %s", list(body.keys()))
@@ -626,6 +634,10 @@ def create_app(
                 "ble_wake_mode": cfg.transport.ble_wake_mode,
                 "debug_logging": cfg.logging.debug,
                 "auto_start": cfg.dashboard.auto_start,
+                "shortcuts": dict(
+                    item.split("=", 1) for item in cfg.dashboard.shortcuts
+                    if isinstance(item, str) and "=" in item
+                ),
                 "open_browser_on_start": cfg.dashboard.open_browser_on_start,
                 "udp_port": cfg.advanced.udp_port,
             },
@@ -796,21 +808,25 @@ def create_app(
 
     # -- Camera control API (open-gopro SDK passthrough) --
 
-    from gomaxwebcam.camera_api import CameraAPI, CameraNotConnected
+    from gomaxwebcam.camera_api import CameraAPI, CameraNotConnected, CameraRefused
+
+    def _transport_manager():
+        return getattr(getattr(app.state, "orchestrator", None), "transport_manager", None)
 
     def _get_gopro_handle():
-        orch = getattr(app.state, "orchestrator", None)
-        if not orch:
-            return None
-        tm = getattr(orch, "transport_manager", None)
+        tm = _transport_manager()
         if not tm:
             return None
-        active = tm.active_transport
-        if not active:
-            return None
-        return active.gopro_handle
+        return tm.active_transport.gopro_handle if tm.active_transport else tm.control_client()
 
-    app.state.camera_api = CameraAPI(get_gopro=_get_gopro_handle)
+    async def _camera_lost() -> None:
+        tm = _transport_manager()
+        if tm:
+            await tm.drop_control_client()
+
+    app.state.camera_api = CameraAPI(get_gopro=_get_gopro_handle, on_lost=_camera_lost)
+    # Cameras hang when a whole page of thumbnails is asked for at once
+    thumbnail_slots = asyncio.Semaphore(2)
 
     async def _camera_call(request: Request, method: str, **kwargs) -> JSONResponse:
         api: CameraAPI = request.app.state.camera_api
@@ -819,6 +835,8 @@ def create_app(
             return JSONResponse(content=result)
         except CameraNotConnected:
             return JSONResponse(status_code=503, content={"ok": False, "error": "Camera not connected"})
+        except CameraRefused as e:
+            return JSONResponse(status_code=409, content={"ok": False, "error": str(e)})
         except Exception as e:
             log.error("Camera API error (%s): %r", method, e)
             return JSONResponse(status_code=502, content={"ok": False, "error": CAMERA_FAILED})
@@ -848,6 +866,18 @@ def create_app(
     @app.get("/api/camera/state")
     async def camera_state(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
         return await _camera_call(request, "get_state")
+
+    @app.get("/api/camera/recording-settings")
+    async def recording_settings(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        return await _camera_call(request, "get_recording_settings")
+
+    @app.post("/api/camera/recording-settings")
+    async def set_recording_setting(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        body = await request.json()
+        setting, option = body.get("setting"), body.get("option")
+        if type(setting) is not int or type(option) is not int:
+            return JSONResponse(status_code=400, content={"error": "setting and option must be numbers"})
+        return await _camera_call(request, "set_recording_setting", setting=setting, option=option)
 
     @app.get("/api/camera/info")
     async def camera_info(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
@@ -880,7 +910,8 @@ def create_app(
             return JSONResponse(status_code=400, content={"error": "path required"})
         api: CameraAPI = request.app.state.camera_api
         try:
-            image = await api.get_thumbnail(path)
+            async with thumbnail_slots:
+                image = await api.get_thumbnail(path, large=request.query_params.get("large") == "1")
         except CameraNotConnected:
             return JSONResponse(status_code=503, content={"error": "Camera not connected"})
         except Exception as e:
@@ -888,7 +919,28 @@ def create_app(
             return JSONResponse(status_code=502, content={"error": CAMERA_FAILED})
         if not image:
             return JSONResponse(status_code=404, content={"error": "Thumbnail not found"})
-        return Response(content=image, media_type="image/jpeg")
+        return Response(content=image, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.get("/api/media/view")
+    async def view_media(request: Request, _auth: None = Depends(verify_token)):
+        """Pass on a photo or video to show in the page. Supports jumping within a video."""
+        path = request.query_params.get("path", "")
+        kind = MEDIA_TYPES.get(path.rsplit(".", 1)[-1].lower())
+        if kind is None:
+            return JSONResponse(status_code=400, content={"error": "This kind of file cannot be shown."})
+        api: CameraAPI = request.app.state.camera_api
+        try:
+            status, headers, chunks = await api.stream_file(path, request.headers.get("range", ""))
+        except CameraNotConnected:
+            return JSONResponse(status_code=503, content={"error": "Camera not connected"})
+        except Exception as e:
+            log.debug("Showing a file failed: %r", e)
+            return JSONResponse(status_code=502, content={"error": CAMERA_FAILED})
+        if status not in (200, 206):
+            await chunks.aclose()
+            return JSONResponse(status_code=404, content={"error": "File not found"})
+        passed_on = {k: headers[k] for k in ("content-length", "content-range", "accept-ranges") if k in headers}
+        return StreamingResponse(chunks, status_code=status, media_type=kind, headers=passed_on)
 
     @app.get("/api/media/download")
     async def download_media(request: Request, _auth: None = Depends(verify_token)):

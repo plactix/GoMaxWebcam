@@ -52,8 +52,8 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
 
-RESOLUTIONS = {4: (854, 480), 7: (1280, 720), 12: (1920, 1080)}
-RESOLUTION_NAMES = {4: "480", 7: "720", 12: "1080"}
+RESOLUTIONS = {4: (854, 480), 7: (1280, 720), 12: (1920, 1080), 31: (3840, 2160)}
+RESOLUTION_NAMES = {4: "480", 7: "720", 12: "1080", 31: "4K"}
 FOVS = {0: "Wide", 2: "Narrow", 3: "Superview", 4: "Linear"}
 
 #: name: (model number, firmware, resolutions, fields of view, lists settings).
@@ -64,6 +64,16 @@ MODELS: dict[str, tuple[int, str, tuple[int, ...], tuple[int, ...], bool]] = {
     "HERO12 Black": (62, "H23.01.02.32.00", (7, 12), (0, 2, 3, 4), True),
     "HERO11 Black": (58, "H22.01.02.32.00", (4, 7, 12), (0, 2, 4), True),
     "HERO9 Black": (55, "HD9.01.01.72.00", (4, 7, 12), (0, 2, 4), False),
+    # No such camera exists: it checks that bigger webcam sizes would just work
+    "Pretend 4K": (99, "H99.01.01.00.00", (7, 12, 31), (0, 4), True),
+}
+
+#: Recording settings: {setting: {option: name}}
+RECORDING: dict[int, dict[int, str]] = {
+    2: {1: "4K", 9: "1080", 100: "5.3K"},
+    234: {5: "60", 8: "30", 10: "24"},
+    121: {0: "Wide", 4: "Linear"},
+    135: {0: "Off", 1: "Low", 4: "Auto Boost"},
 }
 
 OFF, IDLE, HIGH_POWER_PREVIEW = 0, 1, 2
@@ -92,6 +102,9 @@ class FakeGoPro:
         self.preset = 0
         self.preset_group = 1000
         self.files = {"GX010001.MP4": 4_000_000, "GX010002.MP4": 1_500_000, "GOPR0003.JPG": 350_000}
+        self.settings = {2: 1, 234: 8, 121: 0, 135: 1}
+        #: Real contents for some files; the others are zeros
+        self.contents: dict[str, bytes] = {}
         self._video: Optional[subprocess.Popen] = None
 
     # -- Video ---------------------------------------------------------------
@@ -204,7 +217,7 @@ class FakeGoPro:
                 "54": 61_000_000, "70": self.knobs["battery"],
                 "96": self.preset_group, "97": self.preset, "105": self.knobs["lens"],
             },
-            "settings": {"2": 1, "3": 8, "121": 0},
+            "settings": {str(k): v for k, v in self.settings.items()},
         }
 
     def camera_info(self) -> dict:
@@ -232,8 +245,11 @@ class FakeGoPro:
     def media_list(self) -> dict:
         return {"id": "1", "media": [{"d": "100GOPRO", "fs": [
             {"n": name, "cre": "1735500000", "mod": "1735500000", "s": str(size)}
+            | ({"ls": str(len(self.contents["GL" + name[2:8] + ".LRV"])), "glrv": "1"}
+               if "GL" + name[2:8] + ".LRV" in self.contents else {"ls": "-1"} if name.endswith("MP4") else {})
             for name, size in self.files.items()
-        ]}]}
+        ] + [{"n": "G0010010.JPG", "g": "1", "b": "10", "l": "13", "m": ["12"], "t": "b",
+              "cre": "1735600000", "mod": "1735600000", "s": "900000"}]}]}
 
 
 def _thumbnail() -> bytes:
@@ -296,6 +312,20 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(200, b"<<<not json", "application/json")
         self._route(url.path, query)
 
+    def _file(self, body: bytes) -> None:
+        """Send a file, or the part asked for with a Range header."""
+        start, _, end = self.headers.get("Range", "").removeprefix("bytes=").partition("-")
+        first, last = int(start or 0), min(int(end or len(body) - 1), len(body) - 1)
+        part = body[first:last + 1]
+        self.send_response(206 if start else 200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(len(part)))
+        if start:
+            self.send_header("Content-Range", f"bytes {first}-{last}/{len(body)}")
+        self.end_headers()
+        self.wfile.write(part)
+
     def _route(self, path: str, query: dict[str, str]) -> None:
         camera = self.camera
         if path == "/gopro/webcam/start":
@@ -336,10 +366,29 @@ class _Handler(BaseHTTPRequestHandler):
         if path in ("/gopro/camera/control/wired_usb", "/gopro/camera/keep_alive",
                     "/gopro/camera/stream/start", "/gopro/camera/stream/stop"):
             return self._json({})
+        if path == "/gopro/camera/setting":
+            setting, option = int(query["setting"]), int(query["option"])
+            options = RECORDING.get(setting)
+            if options is None:
+                return self._json({"error": 2, "setting_id": setting, "option_id": option}, 403)
+            if option not in options:
+                return self._json({"error": 4, "setting_id": setting, "option_id": option, "supported_options": [
+                    {"display_name": name, "id": key} for key, name in options.items()]}, 403)
+            camera.settings[setting] = option
+            return self._json({})
         if path == "/gopro/media/list":
             return self._json(camera.media_list())
+        if "%2f" in self.path.lower():
+            return self._json({}, 404)  # A HERO13 does not decode the slash
         name = query.get("path", path).rsplit("/", 1)[-1]
+        if path.startswith("/videos/DCIM/") and name in camera.contents:
+            return self._file(camera.contents[name])
+        if name in ("G0010010.JPG", "G0010011.JPG", "G0010013.JPG") and path in (
+                "/gopro/media/thumbnail", "/gopro/media/screennail"):
+            return self._send(200, _thumbnail(), "image/jpeg")
         if name in camera.files:
+            if path == "/gopro/media/screennail" and name.endswith("JPG"):
+                return self._send(200, _thumbnail(), "image/jpeg")
             if path == "/gopro/media/info":
                 return self._json({"cre": "1735500000", "s": str(camera.files[name]), "w": "1920", "h": "1080"})
             if path == "/gopro/media/thumbnail":
@@ -396,6 +445,8 @@ def main() -> None:
     parser.add_argument("--key", default="", help="PEM private key")
     parser.add_argument("--password", default="", help="require this password for user 'gopro'")
     parser.add_argument("--make-cert", metavar="DIR", help="write a test certificate and exit")
+    parser.add_argument("--file", action="append", default=[],
+                        help="a real file on the memory card, e.g. --file GX010004.MP4 --file GL010004.LRV")
     parser.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
                         help="switch on a fault from the start, e.g. --set unplugged=1")
     args = parser.parse_args()
@@ -406,6 +457,11 @@ def main() -> None:
         return
 
     camera = FakeGoPro(args.ffmpeg, args.video_host)
+    for path in args.file:
+        content = Path(path).read_bytes()
+        camera.contents[Path(path).name] = content
+        if not path.upper().endswith("LRV"):
+            camera.files[Path(path).name] = len(content)
     for item in args.set:
         name, _, value = item.partition("=")
         camera.set_knob(name, value)

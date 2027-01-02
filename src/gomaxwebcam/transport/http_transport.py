@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import Any, Optional
 
@@ -34,7 +35,7 @@ FOV_NARROW = 2
 FOV_SUPERVIEW = 3
 FOV_LINEAR = 4
 
-# Only expose 16:9 modes at 30fps
+# The documented codes. A camera that lists others can use those too.
 ALLOWED_RESOLUTIONS = {RES_1080, RES_720, RES_480}
 ALLOWED_FOVS = {FOV_WIDE, FOV_NARROW, FOV_SUPERVIEW, FOV_LINEAR}
 
@@ -44,6 +45,21 @@ _RES_DIMENSIONS: dict[int, tuple[int, int]] = {
     RES_720: (1280, 720),
     RES_480: (854, 480),
 }
+
+
+def resolution_size(code: int, name: str = "") -> tuple[int, int]:
+    """Picture size of a resolution code, from the camera's own name for an unknown one."""
+    if code in _RES_DIMENSIONS:
+        return _RES_DIMENSIONS[code]
+    match = re.match(r"(\d+(?:\.\d+)?)\s*(k?)", name.lower())
+    if match is None:
+        return 1920, 1080
+    number = float(match[1])
+    if match[2]:
+        return {2.7: (2704, 1520), 4.0: (3840, 2160), 5.3: (5312, 2988)}.get(
+            number, (round(number * 480) * 2, round(number * 270) * 2))
+    return round(number * 8 / 9) * 2, round(number / 2) * 2
+
 
 # Timeouts
 CONNECT_TIMEOUT_S = 15
@@ -110,6 +126,8 @@ class HttpTransport(Transport):
         #: Codes the connected camera offers; empty means unknown
         self.supported_resolutions: list[int] = []
         self.supported_fovs: list[int] = []
+        #: What the camera calls its resolutions
+        self.resolution_names: dict[int, str] = {}
         #: Resolution and view the camera really uses, which can differ from
         #: the chosen ones when it does not have those
         self.active_settings: tuple[int, int] = (resolution, fov)
@@ -149,11 +167,7 @@ class HttpTransport(Transport):
             log.error("Cannot start stream: no camera connection")
             return None
 
-        # Validate and clamp resolution/FOV
-        if self._resolution not in ALLOWED_RESOLUTIONS:
-            log.warning("Resolution %d not in allowed set, defaulting to 1080p", self._resolution)
-            self._resolution = RES_1080
-
+        # Validate and clamp FOV
         if self._fov not in ALLOWED_FOVS:
             log.warning("FOV %d not in allowed set, defaulting to WIDE", self._fov)
             self._fov = FOV_WIDE
@@ -186,7 +200,7 @@ class HttpTransport(Transport):
                 return None
 
             # Build stream info from resolution
-            w, h = _RES_DIMENSIONS.get(resolution, (1920, 1080))
+            w, h = resolution_size(resolution, self.resolution_names.get(resolution, ""))
             info = StreamInfo(
                 protocol="udp",
                 host=self._bind_host(),
@@ -221,8 +235,9 @@ class HttpTransport(Transport):
         if self.supported_resolutions or self.supported_fovs:
             return
         try:
-            resolutions, fovs = await self._gopro.http_command.supported_settings()
-            self.supported_resolutions = [r for r in resolutions if r in ALLOWED_RESOLUTIONS]
+            command = self._gopro.http_command
+            self.supported_resolutions, fovs = await command.supported_settings()
+            self.resolution_names = dict(getattr(command, "resolution_names", {}))
             self.supported_fovs = [f for f in fovs if f in ALLOWED_FOVS]
         except Exception as e:
             log.debug("Reading supported settings failed (continuing): %r", e)
@@ -233,8 +248,12 @@ class HttpTransport(Transport):
         The user's choice is kept for the next camera that does have it.
         """
         resolution, fov = self._resolution, self._fov
-        if self.supported_resolutions and resolution not in self.supported_resolutions:
-            resolution = min(self.supported_resolutions, key=lambda r: abs(r - resolution))
+        options = self.supported_resolutions or sorted(ALLOWED_RESOLUTIONS)
+        if resolution not in options:
+            resolution = (
+                min(options, key=lambda r: abs(r - resolution))
+                if resolution in ALLOWED_RESOLUTIONS or RES_1080 not in options else RES_1080
+            )
             log.info("Camera has no resolution %d, using %d", self._resolution, resolution)
         if self.supported_fovs and fov not in self.supported_fovs:
             fov = FOV_WIDE if FOV_WIDE in self.supported_fovs else self.supported_fovs[0]

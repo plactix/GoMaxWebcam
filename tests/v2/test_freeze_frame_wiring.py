@@ -371,6 +371,7 @@ class TestPipelineSwitchStream:
         # Set up existing vcam sink (mocked)
         mock_sink = MagicMock(spec=VirtualCameraSink)
         mock_sink.is_running = True
+        mock_sink.width, mock_sink.height = 1920, 1080
         pipeline._vcam_sink = mock_sink
 
         # Set up existing decoder (mocked)
@@ -425,6 +426,7 @@ class TestPipelineSwitchStream:
 
         mock_sink = MagicMock(spec=VirtualCameraSink)
         mock_sink.is_running = True
+        mock_sink.width, mock_sink.height = 1920, 1080
         pipeline._vcam_sink = mock_sink
 
         pipeline._decoder = MagicMock()

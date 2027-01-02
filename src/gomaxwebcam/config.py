@@ -34,6 +34,7 @@ the config file to get started.  Delete the file to restore all defaults.
 from __future__ import annotations
 
 import logging
+import re
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -115,7 +116,8 @@ class TransportSection:
 
 @dataclass
 class VideoSection:
-    # Webcam output resolution: "480p", "720p", "1080p"
+    # Webcam output resolution: "480p", "720p", "1080p", or one that a newer
+    # camera lists itself, written as its name and code: "4K@31"
     resolution: str = "1080p"
     # Field of view: "wide", "linear", "narrow", "superview"
     fov: str = "wide"
@@ -141,7 +143,24 @@ class VideoSection:
             Integer webcam resolution code (e.g. 12 for "1080p").
             Defaults to 1080p (12) if the configured string is unrecognised.
         """
+        name, _, code = self.resolution.partition("@")
+        if name and code.isdecimal():
+            return int(code)
         return self._RESOLUTION_CODES.get(self.resolution, 12)
+
+    @classmethod
+    def is_resolution(cls, value: object) -> bool:
+        return isinstance(value, str) and (
+            value in cls._RESOLUTION_CODES or re.fullmatch(r"[^@]{1,20}@\d{1,3}", value) is not None
+        )
+
+    @classmethod
+    def resolution_name(cls, code: int, camera_name: str = "") -> str:
+        """The setting value for a resolution code."""
+        for name, known in cls._RESOLUTION_CODES.items():
+            if known == code:
+                return name
+        return f"{camera_name.replace('@', ' ')[:20] or code}@{code}"
 
     def fov_code(self) -> int:
         """Return the Open GoPro integer code for the configured FOV.
@@ -160,6 +179,8 @@ class DashboardSection:
     auto_start: bool = False
     # Open the dashboard browser window automatically on startup.
     open_browser_on_start: bool = True
+    # Changed keyboard shortcuts, as "action=key". "action=" switches one off.
+    shortcuts: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -473,10 +494,9 @@ class Config:
             ))
 
         # --- [video] ---
-        valid_resolutions = {"480p", "720p", "1080p"}
         valid_fovs = {"wide", "linear", "narrow", "superview"}
 
-        if self.video.resolution not in valid_resolutions:
+        if not VideoSection.is_resolution(self.video.resolution):
             issues.append(ConfigValidationIssue(
                 field="video.resolution",
                 message=f'Resolution "{self.video.resolution}" is not supported.',
@@ -713,12 +733,11 @@ class Config:
         # --- [video] ---
         if section == "video":
             if name == "resolution":
-                valid_resolutions = {"480p", "720p", "1080p"}
-                if value not in valid_resolutions:
+                if not VideoSection.is_resolution(value):
                     log.warning(
                         "[video].resolution=%r is not valid "
                         "(valid: %s); using default '1080p'",
-                        value, sorted(valid_resolutions),
+                        value, sorted(VideoSection._RESOLUTION_CODES),
                     )
                     return "1080p"
             if name == "fov":

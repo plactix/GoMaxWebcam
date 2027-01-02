@@ -323,7 +323,12 @@ class CameraStatusTracker:
             transport_type = getattr(self._transport, "name", "unknown")
             state = getattr(self._transport, "state", None)
             connection_state = state.name if state else "UNKNOWN"
-            resolutions = _names(VideoSection._RESOLUTION_CODES, self._transport, "supported_resolutions")
+            codes = getattr(self._transport, "supported_resolutions", None)
+            names = getattr(self._transport, "resolution_names", None)
+            resolutions = tuple(
+                VideoSection.resolution_name(code, names.get(code, "") if isinstance(names, dict) else "")
+                for code in codes
+            ) if isinstance(codes, list) else ()
             fovs = _names(VideoSection._FOV_CODES, self._transport, "supported_fovs")
             stats = getattr(self._transport, "stats", None)
             if stats:

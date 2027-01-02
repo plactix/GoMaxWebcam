@@ -135,15 +135,7 @@ class TestSettingsTooltipCoverage:
         window = section[max(0, idx - 200):idx + 800]
         return "tip-text" in window
 
-    def test_resolution_has_tooltip(self, settings_section: str):
-        """Resolution dropdown must have a tooltip."""
-        assert self._has_tooltip_near(settings_section, "Resolution"), \
-            "Resolution setting missing tooltip"
 
-    def test_fov_has_tooltip(self, settings_section: str):
-        """Field of View dropdown must have a tooltip."""
-        assert self._has_tooltip_near(settings_section, "Field of View"), \
-            "Field of View setting missing tooltip"
 
     def test_transport_priority_has_tooltip(self, settings_section: str):
         """Transport Priority section must have a tooltip."""
@@ -187,27 +179,7 @@ class TestTooltipTextQuality:
             assert len(clean) > 10, \
                 f"Tooltip too short (likely empty): {repr(clean)}"
 
-    def test_resolution_tooltip_mentions_quality(self, settings_section: str):
-        """Resolution tooltip should explain the quality/performance tradeoff."""
-        idx = settings_section.find("Resolution")
-        window = settings_section[idx:idx + 600]
-        tip_match = re.search(r'class="tip-text">(.*?)</span>', window, re.DOTALL)
-        assert tip_match, "Resolution tooltip text not found"
-        text = tip_match.group(1).lower()
-        # Should mention video quality concepts
-        assert any(word in text for word in ["quality", "sharp", "cpu", "performance", "slow"]), \
-            "Resolution tooltip should explain quality/performance tradeoff"
 
-    def test_fov_tooltip_mentions_options(self, settings_section: str):
-        """FOV tooltip should explain what the different options do."""
-        idx = settings_section.find("Field of View")
-        window = settings_section[idx:idx + 600]
-        tip_match = re.search(r'class="tip-text">(.*?)</span>', window, re.DOTALL)
-        assert tip_match, "FOV tooltip text not found"
-        text = tip_match.group(1).lower()
-        # Should mention at least one FOV type
-        assert any(word in text for word in ["wide", "narrow", "linear", "fisheye", "superview"]), \
-            "FOV tooltip should explain the FOV options"
 
     def test_transport_tooltip_explains_concept(self, settings_section: str):
         """Transport Priority tooltip should explain what a transport is."""
@@ -309,14 +281,14 @@ class TestTooltipCount:
     """Ensure we have the expected number of tooltips."""
 
     def test_settings_section_has_sufficient_tooltips(self, settings_section: str):
-        """Settings section should have at least 9 distinct tooltips."""
+        """Settings section should have at least 4 distinct tooltips."""
         count = settings_section.count('class="tip-text"')
-        assert count >= 6, \
-            f"Expected at least 9 tooltips in settings section, found {count}. " \
+        assert count >= 4, \
+            f"Expected at least 4 tooltips in settings section, found {count}. " \
             "Some settings may be missing explanatory tooltips."
 
     def test_settings_section_has_sufficient_tip_icons(self, settings_section: str):
-        """Settings section should have at least 9 tip-icon elements."""
+        """Settings section should have at least 4 tip-icon elements."""
         count = settings_section.count('class="tip-icon"')
-        assert count >= 6, \
-            f"Expected at least 9 tip-icon elements in settings section, found {count}."
+        assert count >= 4, \
+            f"Expected at least 4 tip-icon elements in settings section, found {count}."

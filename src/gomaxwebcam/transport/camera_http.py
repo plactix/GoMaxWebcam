@@ -97,6 +97,7 @@ class _WebcamCommands:
 
     def __init__(self, client: "CameraHttpClient") -> None:
         self._client = client
+        self.resolution_names: dict[int, str] = {}
 
     async def webcam_start(
         self, *, resolution: Any = 12, fov: Any = 0, port: int = 8554, protocol: Any = "TS",
@@ -117,13 +118,17 @@ class _WebcamCommands:
         result is then empty, meaning unknown.
         """
         found: list[list[int]] = []
+        self.resolution_names = {}
         for bad in ({"res": NO_SUCH_SETTING, "fov": 0}, {"res": 12, "fov": NO_SUCH_SETTING}):
             resp = await self._client.request(
                 "/gopro/webcam/start", {**bad, "port": 8554, "protocol": "TS"}, START_TIMEOUT_S,
             )
             if resp.is_success and not _json_object(resp).get("error"):
                 await self.webcam_stop()  # It ignored the bad value and started
-            found.append(_supported_options(_json_object(resp)))
+            names = _supported_options(_json_object(resp))
+            if not found:
+                self.resolution_names = names
+            found.append(sorted(names))
         return found[0], found[1]
 
     async def webcam_stop(self) -> SimpleNamespace:
@@ -301,15 +306,16 @@ class CameraHttpClient:
             await client.aclose()
 
 
-def _supported_options(body: dict[str, Any]) -> list[int]:
+def _supported_options(body: dict[str, Any]) -> dict[int, str]:
+    """Options the camera lists in a refusal, as {code: name}."""
     try:
-        return sorted(
-            int(option["id"])
+        return {
+            int(option["id"]): str(option.get("display_name") or option["id"])
             for setting in body.get("supported_settings") or []
             for option in setting["supported_options"]
-        )
-    except (KeyError, TypeError, ValueError):
-        return []
+        }
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return {}
 
 
 def _json_object(resp: httpx.Response) -> dict[str, Any]:

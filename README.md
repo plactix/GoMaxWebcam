@@ -15,7 +15,9 @@ Free and open source. No account and no telemetry; the video never leaves your P
 
 - **Reconnects by itself.** If the cable or camera drops out, other apps keep seeing the last picture until the video is back.
 - **Pause, hide or turn off** the picture while the call goes on.
-- **1080p or 720p**, with the fields of view your camera offers.
+- **The sizes and fields of view your camera offers**, read from the camera. On a HERO13 that is 1080p and 720p.
+- **Camera controls under the live picture**, and keyboard shortcuts you can change.
+- **Photos and videos on the camera** can be viewed and downloaded over USB or home Wi-Fi.
 - **Battery level, recording, presets and files** of the camera in the dashboard.
 
 > GoProBridge (v1) user? See [what changed and how to upgrade](CHANGELOG.md#upgrading-from-v1-goprobridge).
@@ -26,7 +28,7 @@ Free and open source. No account and no telemetry; the video never leaves your P
 2. Open **Terminal** (or Command Prompt) and run:
 
    ```
-   python -m pip install https://github.com/plactix/GoMaxWebcam/archive/refs/tags/v2.1.1.zip
+   python -m pip install https://github.com/plactix/GoMaxWebcam/archive/refs/tags/v2.2.0.zip
    python -m gomaxwebcam
    ```
 

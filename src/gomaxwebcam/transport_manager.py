@@ -903,12 +903,60 @@ class TransportManager:
                     reason="manual",
                 ))
             await self._notify_transport_switch(new_name)
+            if switched and target_name and await self._usb_is_plugged_in():
+                self._stop_usb_poll()  # The user chose this with the cable in: stay here
             self._bus.publish(connection_event(
                 old_state="FREEZE_FRAME",
                 new_state="STREAMING",
                 transport_name=new_name,
             ))
             return switched
+
+    async def _usb_is_plugged_in(self) -> bool:
+        if self._active_name == "USB":
+            return False
+        try:
+            return await self._check_usb_presence() is not None
+        except Exception as exc:
+            log.debug("USB check failed: %s", exc)
+            return False
+
+    async def control_client(self) -> Any:
+        """A connection for camera commands and files, or None.
+
+        Also works while the webcam is turned off: the camera is then connected
+        without starting its video.
+        """
+        active = self.active_transport
+        if active is not None:
+            return active.gopro_handle
+        if not self.suspended or not self._running:
+            return None
+        async with self._failover_lock:
+            for transport in self._transports.values():
+                if transport.is_connected:
+                    return transport.gopro_handle
+            for name in self._config.priority:
+                transport = self._transports.get(name)
+                if transport is None or not self.suspended:
+                    continue
+                try:
+                    if (await asyncio.wait_for(transport.discover(), self._config.discover_timeout_s)
+                            and await asyncio.wait_for(transport.connect(), self._config.connect_timeout_s)):
+                        return transport.gopro_handle
+                except Exception as exc:
+                    log.info("No connection for camera files over '%s': %s", name, exc)
+                await self._cleanup_transport(name)
+        return None
+
+    async def drop_control_client(self) -> None:
+        """Close what control_client() opened, after it stopped answering."""
+        if not self.suspended:
+            return
+        async with self._failover_lock:
+            for name, transport in self._transports.items():
+                if self.suspended and transport.is_connected:
+                    await self._cleanup_transport(name)
 
     async def suspend(self) -> None:
         """Leave webcam mode and stay disconnected until reconnect()."""
@@ -952,8 +1000,9 @@ class TransportManager:
                 transport_name=old_name,
                 detail="Reconnecting",
             ))
-            if old_name:
-                await self._cleanup_transport(old_name)
+            for name, transport in self._transports.items():
+                if name == old_name or transport.is_connected:
+                    await self._cleanup_transport(name)
             if await self._recover_once():
                 return True
             self._enter_recovery()

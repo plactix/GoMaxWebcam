@@ -60,9 +60,12 @@ log = logging.getLogger("gomaxwebcam.pipeline.virtual_camera_sink")
 # Constants
 # ---------------------------------------------------------------------------
 
-#: Fixed output resolution — all frames are scaled to 1080p for the virtual cam
+#: Output resolution. Smaller streams are scaled up to it; a camera that sends
+#: more gets a bigger output, up to what virtual cameras accept.
 WIDTH = 1920
 HEIGHT = 1080
+MAX_WIDTH = 3840
+MAX_HEIGHT = 2160
 FPS = 30
 
 #: Virtual camera device name visible to downstream apps
@@ -161,8 +164,8 @@ def _backend_available(backend: str) -> bool:
 class VirtualCameraSink:
     """Consumes decoded frames and writes them to a virtual camera device.
 
-    Fixed at 1080p 30fps with device name "GoMaxWebcam". Frames that don't
-    match 1920x1080 are resized automatically.
+    Runs at 30fps with device name "GoMaxWebcam". Frames of another size are
+    resized automatically.
 
     The consumer thread runs independently, pulling frames from a bounded
     queue and sending them to pyvirtualcam. If the queue is empty (no new
@@ -170,8 +173,8 @@ class VirtualCameraSink:
     (freeze-frame behavior).
 
     Attributes:
-        width: Output width (always 1920).
-        height: Output height (always 1080).
+        width: Output width (1920 unless the camera sends more).
+        height: Output height (1080 unless the camera sends more).
         fps: Output frame rate (always 30).
         device_name: Virtual camera device name.
         is_running: True when the consumer thread is active and device is open.
@@ -181,6 +184,8 @@ class VirtualCameraSink:
         self,
         device_name: str = DEVICE_NAME,
         backend: Optional[str] = None,
+        width: int = WIDTH,
+        height: int = HEIGHT,
     ) -> None:
         """Initialize the virtual camera sink.
 
@@ -191,8 +196,8 @@ class VirtualCameraSink:
             backend: Force a specific pyvirtualcam backend, or None to
                 auto-detect. One of 'unitycapture', 'obs', 'v4l2loopback'.
         """
-        self.width: int = WIDTH
-        self.height: int = HEIGHT
+        self.width: int = width
+        self.height: int = height
         self.fps: int = FPS
         self.device_name: str = device_name
 

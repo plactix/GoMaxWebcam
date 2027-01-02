@@ -58,7 +58,13 @@ from typing import Callable, Optional
 import numpy as np
 
 from gomaxwebcam.pipeline.decode import UDPDecoder
-from gomaxwebcam.pipeline.virtual_camera_sink import HEIGHT, WIDTH, VirtualCameraSink
+from gomaxwebcam.pipeline.virtual_camera_sink import (
+    HEIGHT,
+    MAX_HEIGHT,
+    MAX_WIDTH,
+    WIDTH,
+    VirtualCameraSink,
+)
 from gomaxwebcam.transport.base import StreamInfo, Transport
 
 log = logging.getLogger("gomaxwebcam.pipeline")
@@ -207,6 +213,15 @@ class PipelineStats:
 
     # Health assessment
     health: str = "unknown"         # HealthStatus value
+
+
+def output_size(stream_info: StreamInfo) -> tuple[int, int]:
+    """Virtual camera size for a stream: 1080p, or the stream's own size if larger."""
+    width, height = stream_info.width, stream_info.height
+    if width <= WIDTH and height <= HEIGHT:
+        return WIDTH, HEIGHT
+    scale = min(1.0, MAX_WIDTH / width, MAX_HEIGHT / height)
+    return round(width * scale / 2) * 2, round(height * scale / 2) * 2
 
 
 class FramePipeline:
@@ -361,9 +376,9 @@ class FramePipeline:
         self._was_frozen = False
 
         try:
-            # Create the virtual camera sink (1080p 30fps, "GoMaxWebcam")
+            width, height = output_size(stream_info)
             self._vcam_sink = VirtualCameraSink(
-                device_name=self._config.device_name,
+                device_name=self._config.device_name, width=width, height=height,
             )
 
             # Create the decoder, wired to push frames into the vcam sink
@@ -405,10 +420,11 @@ class FramePipeline:
         """Create a decoder that delivers frames at the virtual camera's size."""
         self.last_error = ""
         self._stream_started_at = time.monotonic()
+        width, height = output_size(stream_info)
         return UDPDecoder(
             udp_port=stream_info.port,
-            width=WIDTH,
-            height=HEIGHT,
+            width=width,
+            height=height,
             pixel_format=self._config.pixel_format,
             on_frame=self._on_decoded_frame,
             on_error=self._on_decoder_error,
@@ -491,6 +507,12 @@ class FramePipeline:
             # No vcam sink to preserve — fall back to full restart
             log.info("switch_stream: no active vcam sink, falling back to full restart")
             return await self.restart(stream_info)
+        if (self._vcam_sink.width, self._vcam_sink.height) != output_size(stream_info):
+            log.info("switch_stream: the picture size changes, reopening the virtual camera")
+            callbacks = self.on_state_change, self.on_freeze, self.on_unfreeze
+            await self.stop()
+            self.on_state_change, self.on_freeze, self.on_unfreeze = callbacks
+            return await self.start(stream_info)
 
         log.info(
             "switch_stream: swapping decoder to UDP:%d (vcam sink stays alive)",

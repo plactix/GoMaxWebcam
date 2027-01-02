@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.2.0 (not released yet)
+
+- **Camera controls are on the main screen, under the live picture.** The picture stays in view while you change them.
+- **Look at the photos and videos on the camera** in the page Media: play videos, step through bursts, download. Works over
+  USB and home Wi-Fi, also while the webcam is turned off.
+- **The choices come from the camera itself**, for the webcam picture and for recording to the memory card (such as 4K, 5.3K,
+  frames per second, lens). Nothing is limited to 1080p any more: a camera that offers more as a webcam can use it, with a
+  note about the extra load. The HERO13 offers 720p and 1080p as a webcam.
+- **Keyboard shortcuts work again and can be changed** in Settings. Each key press was handled twice, so Pause, Hide, Live
+  preview and Help undid themselves. They also stopped after using a dropdown.
+- The page asked the camera for everything twice. It no longer does.
+- Switching to Wi-Fi by hand is no longer undone while the USB cable is plugged in.
+
 ## 2.1.1
 
 Wi-Fi and the Bluetooth remote were tried on a real camera for the first time, a HERO13 Black. The Wi-Fi setup of 2.1.0 did

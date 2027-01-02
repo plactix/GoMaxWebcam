@@ -447,12 +447,27 @@ html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: 
 .record-btn.recording span { width: 24px; height: 24px; border-radius: 4px; }
 
 /* Overview: live picture and the controls beside it */
-.live-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(240px, 1fr); gap: 16px; align-items: start; }
+.control-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; align-items: start; margin-bottom: 16px; }
+.control-grid .card { margin: 0; }
+#controls { scroll-margin-top: calc(48vh + 70px); } /* Below the pinned picture */
+.notice { margin: 0; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--gp-yellow); font-size: 0.85rem; line-height: 1.5; }
+.media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+.media-tile { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 0 0 10px; overflow: hidden; text-align: left; font: inherit; color: var(--gp-text); background: var(--gp-surface); border: 1px solid var(--gp-border); border-radius: 10px; cursor: pointer; }
+.media-tile:hover, .media-tile:focus-visible { border-color: var(--gp-accent); }
+.media-tile img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; margin-bottom: 6px; }
+.media-tile > span { padding: 0 10px; font-size: 0.75rem; }
+.media-tile .media-name { font-size: 0.82rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.media-tile .media-kind { position: absolute; top: 8px; left: 8px; padding: 2px 8px; border-radius: 6px; background: rgba(0,0,0,0.7); color: #fff; }
+.media-view { display: flex; flex-direction: column; gap: 12px; align-items: center; max-width: 92vw; }
+.media-view img, .media-view video { max-width: 92vw; max-height: 74vh; border-radius: 10px; background: #000; }
+.media-view p { margin: 0; text-align: center; }
 .live-view {
   position: relative; background: #000; border-radius: 12px; overflow: hidden;
   border: 1px solid var(--gp-border); aspect-ratio: 16 / 9;
   display: flex; align-items: center; justify-content: center;
+  width: min(100%, 86vh); margin: 0 auto; /* Leaves room for the controls below */
 }
+.live-stage { position: sticky; top: 0; z-index: 20; padding: 8px 0; background: var(--gp-bg); }
 .live-view img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .live-badge {
   position: absolute; top: 12px; left: 12px; padding: 3px 10px; border-radius: 6px;
@@ -490,7 +505,6 @@ textarea.box, input.box, select.box {
 }
 
 /* Responsive */
-@media (max-width: 900px) { .live-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 768px) {
   .sidebar { width: 60px; }
   .sidebar-brand span:not(.brand-dot) { display: none; }
@@ -634,7 +648,7 @@ kbd.wide { padding: 2px 14px; }
 </style>
 </head>
 
-<body x-data="dashboard()" x-init="init()">
+<body x-data="dashboard()">
 
 <!-- ═══════════════════════════════════════════
      SIDEBAR NAVIGATION
@@ -649,11 +663,7 @@ kbd.wide { padding: 2px 14px; }
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-4 0a1 1 0 01-1-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 01-1 1"/></svg>
       <span>Overview</span>
     </a>
-    <a href="#" :class="{ active: page === 'camera' }" @click.prevent="page = 'camera'; refreshCameraState(); loadPresets();">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>
-      <span>Camera</span>
-    </a>
-    <a href="#" :class="{ active: page === 'media' }" @click.prevent="page = 'media'; if(!mediaFiles.length) loadMediaList();">
+    <a href="#" :class="{ active: page === 'media' }" @click.prevent="openMedia();">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="20" rx="2"/><circle cx="8" cy="14" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
       <span>Media</span>
     </a>
@@ -735,49 +745,111 @@ kbd.wide { padding: 2px 14px; }
       <p x-show="usbMessage" x-text="usbMessage" role="status" style="margin:12px 0 0;"></p>
     </div>
 
-    <div class="live-grid" x-show="status.transport">
-      <div>
-        <div class="live-view">
-          <img x-ref="liveImg" x-show="liveReady" alt="The picture other apps receive from your GoPro">
-          <span class="muted" x-show="!liveReady">Waiting for the first picture…</span>
-          <span class="live-badge" x-show="liveReady" x-text="status.hidden ? 'Hidden' : status.paused ? 'Paused' : status.state === 'streaming' ? 'Live' : 'Last picture'"></span>
-        </div>
-        <div class="actions" style="margin:12px 0 16px;">
-          <button class="btn" @click="togglePause()" x-text="status.paused ? 'Resume' : 'Pause'" title="Other apps keep a still picture (P)"></button>
-          <button class="btn" @click="toggleVisibility()" x-text="status.hidden ? 'Show picture' : 'Hide picture'" title="Other apps see black (V)"></button>
-          <button class="btn" @click="reconnect()" title="Start the connection again (R)">Reconnect</button>
-          <button class="btn" @click="setRunning(false)" :disabled="busy" title="Stops the camera's webcam mode so it can cool down and charge">Turn webcam off</button>
-        </div>
+    <!-- Stays in view while scrolling through the controls -->
+    <div class="live-stage" x-show="status.transport">
+      <div class="live-view">
+        <img x-ref="liveImg" x-show="liveReady" alt="The picture other apps receive from your GoPro">
+        <span class="muted" x-show="!liveReady">Waiting for the first picture…</span>
+        <span class="live-badge" x-show="liveReady" x-text="status.hidden ? 'Hidden' : status.paused ? 'Paused' : status.state === 'streaming' ? 'Live' : 'Last picture'"></span>
       </div>
-      <div>
-        <div class="card">
-          <div class="card-title">Picture</div>
+    </div>
+    <div class="actions" style="margin:4px 0 16px;justify-content:center;" x-show="status.transport">
+      <button class="btn" @click="togglePause()" x-text="status.paused ? 'Resume' : 'Pause'" title="Other apps keep a still picture"></button>
+      <button class="btn" @click="toggleVisibility()" x-text="status.hidden ? 'Show picture' : 'Hide picture'" title="Other apps see black"></button>
+      <button class="btn" @click="reconnect()" title="Start the connection again">Reconnect</button>
+      <button class="btn" @click="setRunning(false)" :disabled="busy" title="Stops the camera's webcam mode so it can cool down and charge">Turn webcam off</button>
+    </div>
+
+    <!-- Camera controls, next to the picture so changes are seen at once -->
+    <div class="control-grid" id="controls" x-show="status.transport || status.off">
+      <div class="card" x-show="status.transport">
+        <div class="card-title">Webcam picture</div>
+        <div class="form-row">
           <div class="form-group">
             <label for="homeRes">Resolution</label>
             <select id="homeRes" x-model="controls.resolution" @change="setResolution()" :disabled="busy">
-              <option value="1080p" :disabled="!offers('resolutions', '1080p')">1080p</option>
-              <option value="720p" :disabled="!offers('resolutions', '720p')">720p</option>
-              <option value="480p" :disabled="!offers('resolutions', '480p')" x-text="offers('resolutions', '480p') ? '480p' : '480p (not on this camera)'"></option>
+              <template x-for="r in resolutionChoices()" :key="r"><option :value="r" :selected="r === controls.resolution" x-text="resolutionLabel(r)"></option></template>
             </select>
           </div>
-          <div class="form-group" style="margin-bottom:0;">
+          <div class="form-group">
             <label for="homeFov">Field of view</label>
             <select id="homeFov" x-model="controls.fov" @change="setFov()" :disabled="busy">
-              <option value="wide" :disabled="!offers('fovs', 'wide')">Wide</option>
-              <option value="linear" :disabled="!offers('fovs', 'linear')">Linear (no fisheye)</option>
-              <option value="narrow" :disabled="!offers('fovs', 'narrow')">Narrow</option>
-              <option value="superview" :disabled="!offers('fovs', 'superview')">SuperView</option>
+              <template x-for="f in fovChoices()" :key="f"><option :value="f" :selected="f === controls.fov" x-text="fovLabel(f)"></option></template>
             </select>
           </div>
         </div>
-        <div class="card">
-          <div class="card-title">Camera</div>
-          <div class="stat-value" style="margin:0;" x-text="cameraInfo.model_name || 'GoPro'"></div>
-          <div class="muted" style="margin-top:6px;line-height:1.7;">
-            <div x-show="status.battery !== null">Battery <span x-text="status.battery + '%'"></span></div>
-            <div>Connection: <span x-text="transportLabel(status.transport)"></span></div>
-            <div x-show="cameraInfo.firmware_version">Firmware <span x-text="cameraInfo.firmware_version"></span></div>
+        <p class="notice" x-show="isHeavy(controls.resolution)" role="status">
+          <strong>Expect a less smooth picture.</strong> This sends several times more video than 1080p, so the delay grows, and
+          the picture stutters if the Wi&#8209;Fi, the USB port or this PC cannot keep up. Most video apps send 1080p or less anyway.
+          Go back to 1080p if it lags.
+        </p>
+        <p class="muted" x-show="supported.resolutions.length && !supported.resolutions.some(isHeavy)" style="margin:0;">
+          These are all the sizes this camera offers as a webcam. Higher ones, such as 4K, it only records to its memory card.
+        </p>
+        <label for="homeZoom" style="display:block;margin-top:14px;">Digital zoom</label>
+        <div style="display:flex;align-items:center;gap:12px;">
+          <span class="muted">1x</span>
+          <input id="homeZoom" type="range" min="0" max="100" x-model="zoomPercent" @change="setZoom()" style="flex:1;">
+          <span class="muted">Max</span>
+        </div>
+        <p class="muted" x-show="zoomError" x-text="zoomError" role="status" style="margin:8px 0 0;"></p>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Recording to the memory card</div>
+        <div style="display:flex;align-items:center;gap:16px;">
+          <button class="record-btn" :class="{ recording: camState.encoding }" @click="toggleRecord()"
+                  :disabled="busy" :aria-label="camState.encoding ? 'Stop recording' : 'Start recording'">
+            <span></span>
+          </button>
+          <div>
+            <div style="font-weight:700;" x-text="camState.encoding ? 'Recording…' : 'Ready'"></div>
+            <div class="muted" x-text="camState.encoding ? ('Duration: ' + formatDuration(camState.videoDuration)) : 'Recording stops the webcam picture'"></div>
           </div>
+        </div>
+        <div class="form-row" style="margin-top:14px;" x-show="recording.settings.length">
+          <template x-for="setting in recording.settings" :key="setting.id">
+            <div class="form-group">
+              <label :for="'rec' + setting.id" x-text="setting.name"></label>
+              <select :id="'rec' + setting.id" :disabled="busy || recording.busy" @change="setRecording(setting.id, $event.target.value)">
+                <template x-for="o in setting.options" :key="o.id"><option :value="o.id" :selected="o.id === setting.value" x-text="o.name"></option></template>
+              </select>
+            </div>
+          </template>
+        </div>
+        <button class="btn" style="margin-top:14px;" @click="loadRecording()" :disabled="recording.busy"
+                x-text="recording.busy ? 'Asking the camera…' : recording.settings.length ? 'Read again' : 'Show what this camera can record'"></button>
+        <p class="muted" x-show="recording.error" x-text="recording.error" role="status" style="margin:10px 0 0;"></p>
+      </div>
+
+      <div class="card" x-show="presetGroups.length">
+        <div class="card-title">Mode</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <template x-for="group in presetGroups" :key="group.id">
+            <button class="btn" :class="{ primary: group.id === activeGroup }" @click="loadPresetGroup(group.id)" x-text="groupName(group.id)"></button>
+          </template>
+        </div>
+        <template x-for="group in presetGroups" :key="'sub-'+group.id">
+          <div x-show="group.id === activeGroup" style="display:flex;gap:6px;flex-wrap:wrap;">
+            <template x-for="preset in group.presets" :key="preset.id">
+              <button class="btn btn-sm" @click="loadPreset(preset.id)" x-text="preset.title"></button>
+            </template>
+          </div>
+        </template>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Camera</div>
+        <div class="stat-value" style="margin:0;" x-text="cameraInfo.model_name || 'GoPro'"></div>
+        <div class="muted" style="margin:6px 0 12px;line-height:1.7;">
+          <div x-show="status.battery !== null">Battery <span x-text="status.battery + '%'"></span></div>
+          <div x-show="status.transport">Connection: <span x-text="transportLabel(status.transport)"></span></div>
+          <div x-show="cameraInfo.firmware_version">Firmware <span x-text="cameraInfo.firmware_version"></span></div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm" @click="sleepCamera()" title="Turns the camera off">Sleep</button>
+          <button class="btn btn-sm" x-show="wireless.available" @click="wakeCamera()" title="Uses Bluetooth">Wake</button>
+          <button class="btn btn-sm" @click="if(confirm('Restart the camera?')) rebootCamera()">Restart</button>
         </div>
       </div>
     </div>
@@ -907,42 +979,6 @@ kbd.wide { padding: 2px 14px; }
       <h2>Settings</h2>
     </div>
 
-    <!-- Video Settings -->
-    <div class="card">
-      <div class="card-title">Video</div>
-      <div class="form-row">
-        <div class="form-group">
-          <label>
-            <span class="tip">
-              Resolution
-              <i class="tip-icon" tabindex="0">i</i>
-              <span class="tip-text">The video quality streamed to your apps. Higher is sharper but uses more CPU. <strong>1080p</strong> is the sweet spot for most webcam uses. Choose 720p if your PC feels slow.</span>
-            </span>
-          </label>
-          <select x-model="controls.resolution" @change="setResolution()">
-            <option value="480p">480p</option>
-            <option value="720p">720p</option>
-            <option value="1080p">1080p</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label>
-            <span class="tip">
-              Field of View
-              <i class="tip-icon" tabindex="0">i</i>
-              <span class="tip-text">How wide the camera sees. <strong>Wide</strong> captures the most of the scene. <strong>Narrow</strong> zooms in. <strong>Linear</strong> removes fisheye distortion. <strong>SuperView</strong> is GoPro's ultra-wide immersive mode.</span>
-            </span>
-          </label>
-          <select x-model="controls.fov" @change="setFov()">
-            <option value="wide">Wide</option>
-            <option value="linear">Linear</option>
-            <option value="narrow">Narrow</option>
-            <option value="superview">SuperView</option>
-          </select>
-        </div>
-      </div>
-    </div>
-
     <!-- Transport Priority -->
     <div class="card">
       <div class="card-title">
@@ -992,6 +1028,24 @@ kbd.wide { padding: 2px 14px; }
                 :class="{ primary: status.transport === 'COHN' }"
                 title="Stream over home Wi‑Fi (requires setup)">Home Wi‑Fi</button>
       </div>
+    </div>
+
+    <!-- Keyboard shortcuts -->
+    <div class="card" id="shortcut-settings">
+      <div class="card-title">Keyboard shortcuts</div>
+      <p class="muted" style="margin:0 0 12px;">They work while this page is in front. Press a key's button, then the new key. Ctrl and Alt combinations work too.</p>
+      <template x-for="a in shortcutList" :key="a.id">
+        <div class="kbd-row">
+          <div class="k-desc" x-text="a.label"></div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-sm" :class="{ primary: capturing === a.id }" @click="capturing = capturing === a.id ? '' : a.id"
+                    :aria-label="'Change the key for: ' + a.label"
+                    x-text="capturing === a.id ? 'Press a key…' : keyLabel(a.id) || 'None'"></button>
+            <button class="btn btn-sm" x-show="keyFor(a.id)" @click="assignKey(a.id, '')" :aria-label="'Remove the key for: ' + a.label">&times;</button>
+          </div>
+        </div>
+      </template>
+      <button class="btn btn-sm" style="margin-top:12px;" @click="resetShortcuts()">Use the original keys</button>
     </div>
 
     <!-- Version -->
@@ -1238,145 +1292,54 @@ kbd.wide { padding: 2px 14px; }
     </div>
   </div>
 
-  <!-- ══════════════ CAMERA CONTROL PAGE ══════════════ -->
-  <div class="page" :class="{ active: page === 'camera' }">
-    <div class="page-header">
-      <h2>Camera Control</h2>
-      <div style="display:flex;align-items:center;gap:8px;">
-        <span class="status-dot" :class="camState.connected ? 'streaming' : 'error'"></span>
-        <span style="font-size:0.85rem;" x-text="camState.connected ? (cameraInfo.model_name || 'Connected') : 'Not Connected'"></span>
-      </div>
-    </div>
-
-    <!-- Not connected banner -->
-    <div x-show="!camState.connected" class="card" style="border-color:var(--gp-yellow);background:rgba(234,179,8,0.05);">
-      <div style="display:flex;align-items:center;gap:12px;">
-        <span style="font-size:1.5rem;">&#x1F4F7;</span>
-        <div>
-          <div style="font-weight:600;">No camera connected</div>
-          <div style="font-size:0.85rem;color:var(--gp-muted);margin-top:4px;">
-Plug your GoPro in with a USB cable. These controls work once it is connected.
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Recording -->
-    <div class="card">
-      <div class="card-title">Recording</div>
-      <div style="display:flex;align-items:center;gap:20px;">
-        <button class="record-btn" :class="{ recording: camState.encoding }" @click="toggleRecord()"
-                :disabled="busy" :aria-label="camState.encoding ? 'Stop recording' : 'Start recording'">
-          <span></span>
-        </button>
-        <div>
-          <div style="font-size:1.1rem;font-weight:700;" x-text="camState.encoding ? 'Recording...' : 'Ready'"></div>
-          <div style="color:var(--gp-muted);font-size:0.85rem;" x-text="camState.encoding ? ('Duration: ' + formatDuration(camState.videoDuration)) : 'Recording to the memory card stops the webcam picture'"></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Mode / Presets -->
-    <div class="card">
-      <div class="card-title">Mode</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-        <template x-for="group in presetGroups" :key="group.id">
-          <button @click="loadPresetGroup(group.id)"
-            :style="'padding:10px 20px;border-radius:8px;border:1px solid ' + (group.id === activeGroup ? 'var(--gp-accent)' : 'var(--gp-border)') + ';background:' + (group.id === activeGroup ? 'var(--gp-accent)' : 'var(--gp-surface)') + ';color:var(--gp-text);cursor:pointer;font-weight:600;'"
-            x-text="groupName(group.id)"></button>
-        </template>
-      </div>
-      <!-- Sub-presets for active group -->
-      <template x-for="group in presetGroups" :key="'sub-'+group.id">
-        <div x-show="group.id === activeGroup" style="display:flex;gap:6px;flex-wrap:wrap;">
-          <template x-for="preset in group.presets" :key="preset.id">
-            <button @click="loadPreset(preset.id)"
-              style="padding:6px 12px;border-radius:6px;border:1px solid var(--gp-border);background:var(--gp-surface);color:var(--gp-muted);cursor:pointer;font-size:0.8rem;"
-              x-text="preset.title"></button>
-          </template>
-        </div>
-      </template>
-      <div x-show="presetGroups.length === 0" style="color:var(--gp-muted);font-size:0.85rem;">Connect camera to load presets</div>
-    </div>
-
-    <!-- Zoom -->
-    <div class="card">
-      <div class="card-title">Digital Zoom</div>
-      <div style="display:flex;align-items:center;gap:12px;">
-        <span style="color:var(--gp-muted);">1x</span>
-        <input type="range" min="0" max="100" x-model="zoomPercent" @change="setZoom()" style="flex:1;">
-        <span style="color:var(--gp-muted);">Max</span>
-      </div>
-    </div>
-
-    <!-- Power -->
-    <div class="card">
-      <div class="card-title">Power</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button @click="sleepCamera()"
-          style="padding:8px 16px;border-radius:8px;border:1px solid var(--gp-border);background:var(--gp-surface);color:var(--gp-muted);cursor:pointer;">
-          Sleep
-        </button>
-        <button x-show="wireless.available" @click="wakeCamera()"
-          style="padding:8px 16px;border-radius:8px;border:1px solid var(--gp-green);background:transparent;color:var(--gp-green);cursor:pointer;">
-          Wake
-        </button>
-        <button @click="if(confirm('Reboot camera?')) rebootCamera()"
-          style="padding:8px 16px;border-radius:8px;border:1px solid var(--gp-yellow);background:transparent;color:var(--gp-yellow);cursor:pointer;">
-          Reboot
-        </button>
-      </div>
-      <p style="font-size:0.75rem;color:var(--gp-muted);margin:8px 0 0;">Sleep turns the camera off. <span x-show="wireless.available">Wake uses Bluetooth to bring it back.</span></p>
-    </div>
-  </div>
-
   <!-- ══════════════ MEDIA BROWSER PAGE ══════════════ -->
   <div class="page" :class="{ active: page === 'media' }">
     <div class="page-header">
-      <h2>Media Browser<span style="font-size:0.85rem;color:var(--gp-muted);margin-left:12px;" x-text="mediaFiles.length ? mediaFiles.length + ' files' : ''"></span></h2>
-      <button @click="loadMediaList()" style="padding:6px 14px;border-radius:6px;border:1px solid var(--gp-border);background:var(--gp-surface);color:var(--gp-text);cursor:pointer;">Refresh</button>
+      <h2>Photos and videos<span class="muted" style="margin-left:12px;" x-text="mediaFiles.length ? mediaFiles.length + ' on the camera' : ''"></span></h2>
+      <button class="btn" @click="loadMediaList()" :disabled="mediaLoading || !canReachFiles()" x-text="mediaLoading ? 'Loading…' : 'Refresh'"></button>
     </div>
 
-    <div x-show="mediaFiles.length === 0" style="color:var(--gp-muted);text-align:center;padding:40px;">
-      <p x-text="!status.transport ? 'Connect your GoPro to see its photos and videos.' : mediaLoading ? 'Loading…' : 'No photos or videos found on the camera.'"></p>
+    <div class="card" x-show="!canReachFiles()">
+      <p style="margin-top:0;">Connect your GoPro to see what is on it. A USB cable and home Wi&#8209;Fi both work, also while the webcam is turned off.</p>
+      <div x-show="wireless.available">
+        <p class="muted">Bluetooth alone is too slow for pictures. It can wake the camera and put it back on your Wi&#8209;Fi, if that was set up before.</p>
+        <button class="btn primary" @click="bleAutoConnect()" :disabled="bleConnecting" x-text="bleConnecting ? 'Connecting…' : 'Connect with Bluetooth'"></button>
+        <p class="muted" x-show="bleStatus" x-text="bleStatus" role="status"></p>
+      </div>
+    </div>
+    <div x-show="canReachFiles() && mediaFiles.length === 0" class="muted" style="text-align:center;padding:40px;">
+      <p x-text="mediaLoading ? 'Reading the memory card…' : mediaError || 'No photos or videos found on the camera.'"></p>
     </div>
 
-    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;">
+    <div class="media-grid">
       <template x-for="file in mediaFiles" :key="file.path">
-        <div class="card" style="padding:0;overflow:hidden;cursor:pointer;" @click="selectedMedia = file">
-          <img :src="'/api/media/thumbnail?path=' + encodeURIComponent(file.path) + '&token=' + _token"
-            style="width:100%;aspect-ratio:16/9;object-fit:cover;background:var(--gp-surface);"
-            @error="$el.style.display='none'" loading="lazy">
-          <div style="padding:10px;">
-            <div style="font-size:0.8rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" x-text="file.filename"></div>
-            <div style="font-size:0.7rem;color:var(--gp-muted);" x-text="formatFileSize(file.size)"></div>
-          </div>
-        </div>
+        <button class="media-tile" @click="openFile(file)" :aria-label="(file.video ? 'Play ' : 'Show ') + file.filename">
+          <img :src="mediaUrl('thumbnail', file.path, file.created)" alt="" @error="$el.style.visibility='hidden'" loading="lazy">
+          <span class="media-kind" x-text="file.video ? '▶ Video' : file.members.length ? file.members.length + ' photos' : 'Photo'"></span>
+          <span class="media-name" x-text="file.filename"></span>
+          <span class="muted" x-text="(file.created ? cameraDate(file.created) + ' · ' : '') + formatFileSize(file.size)"></span>
+        </button>
       </template>
     </div>
 
-    <!-- File detail modal -->
     <template x-if="selectedMedia">
-      <div @click.self="selectedMedia=null" style="position:fixed;inset:0;background:rgba(0,0,0,0.7);display:flex;align-items:center;justify-content:center;z-index:200;">
-        <div class="card" style="max-width:500px;width:90%;">
-          <h3 x-text="selectedMedia.filename" style="margin-top:0;"></h3>
-          <div style="color:var(--gp-muted);margin-bottom:12px;">
-            <span x-text="formatFileSize(selectedMedia.size)"></span> &middot;
-            <span x-text="selectedMedia.directory"></span>
-          </div>
-          <div style="display:flex;gap:8px;">
-            <a :href="'/api/media/download?path=' + encodeURIComponent(selectedMedia.path) + '&token=' + _token"
-              style="padding:8px 16px;border-radius:8px;background:var(--gp-accent);color:white;text-decoration:none;font-weight:600;">
-              Download
-            </a>
-            <button @click="deleteMedia(selectedMedia.path)"
-              style="padding:8px 16px;border-radius:8px;border:1px solid var(--gp-red);background:transparent;color:var(--gp-red);cursor:pointer;">
-              Delete
-            </button>
-            <button @click="selectedMedia=null"
-              style="padding:8px 16px;border-radius:8px;border:1px solid var(--gp-border);background:var(--gp-surface);color:var(--gp-text);cursor:pointer;margin-left:auto;">
-              Close
-            </button>
+      <div class="preview-modal" @click.self="closeFile()" role="dialog" aria-modal="true" :aria-label="selectedMedia.filename">
+        <button class="preview-close" @click="closeFile()" aria-label="Close">&times;</button>
+        <div class="media-view">
+          <template x-if="selectedMedia.video && !viewer.failed">
+            <video :src="viewer.src" controls autoplay playsinline @error="viewerFailed()"></video>
+          </template>
+          <template x-if="!selectedMedia.video && !viewer.failed">
+            <img :src="viewer.src" :alt="selectedMedia.filename" @error="viewerFailed()">
+          </template>
+          <p x-show="viewer.failed">This file cannot be shown here. Download it to open it.</p>
+          <p class="muted" x-show="viewer.small && !viewer.failed" x-text="selectedMedia.video ? 'This is the small version the camera keeps, so that it plays smoothly. The download is the original.' : 'Reduced size. The download is the original.'"></p>
+          <div class="actions" style="justify-content:center;">
+            <button class="btn" @click="stepFile(-1)" :disabled="!nextFile(-1)">Previous</button>
+            <strong x-text="(viewer.path || selectedMedia.path).split('/').pop()"></strong>
+            <button class="btn" @click="stepFile(1)" :disabled="!nextFile(1)">Next</button>
+            <a class="btn primary" :href="mediaUrl('download', viewer.path || selectedMedia.path)">Download</a>
+            <button class="btn" x-show="!selectedMedia.members.length" @click="deleteMedia(selectedMedia.path)" style="color:var(--gp-red);">Delete</button>
           </div>
         </div>
       </div>
@@ -1594,77 +1557,19 @@ Plug your GoPro in with a USB cable. These controls work once it is connected.
         Keyboard Shortcuts
       </h3>
 
-      <!-- ── Navigation ── -->
-      <div class="kbd-section-label">Navigation</div>
-      <div class="kbd-row">
-        <div><div class="k-desc">Go to Overview (Dashboard)</div></div>
-        <div class="kbd-keys"><kbd>H</kbd></div>
-      </div>
-      <div class="kbd-row">
-        <div><div class="k-desc">Go to Settings</div></div>
-        <div class="kbd-keys"><kbd>S</kbd></div>
-      </div>
-      <div class="kbd-row">
-        <div><div class="k-desc">Go to Advanced &amp; Diagnostics</div></div>
-        <div class="kbd-keys"><kbd>D</kbd></div>
-      </div>
-      <div class="kbd-row">
-        <div><div class="k-desc">Go to Wi&#8209;Fi Setup</div></div>
-        <div class="kbd-keys"><kbd>U</kbd></div>
-      </div>
-      <div class="kbd-row">
-        <div><div class="k-desc">Go to Camera Control</div></div>
-        <div class="kbd-keys"><kbd>C</kbd></div>
-      </div>
-      <div class="kbd-row">
-        <div><div class="k-desc">Go to Media Browser</div></div>
-        <div class="kbd-keys"><kbd>M</kbd></div>
-      </div>
-
-      <!-- ── Camera actions ── -->
-      <div class="kbd-section-label">Camera</div>
-      <div class="kbd-row">
-        <div>
-          <div class="k-desc">Open live preview</div>
-          <div class="k-hint">Full-screen snapshot from your GoPro</div>
+      <template x-for="a in shortcutList" :key="a.id">
+        <div class="kbd-row" x-show="keyFor(a.id)">
+          <div class="k-desc" x-text="a.label"></div>
+          <div class="kbd-keys"><kbd class="wide" x-text="keyLabel(a.id)"></kbd></div>
         </div>
-        <div class="kbd-keys"><kbd>L</kbd></div>
-      </div>
+      </template>
       <div class="kbd-row">
-        <div>
-          <div class="k-desc">Pause / Resume stream</div>
-          <div class="k-hint">Holds the last frame while paused</div>
-        </div>
-        <div class="kbd-keys"><kbd>P</kbd></div>
-      </div>
-      <div class="kbd-row">
-        <div>
-          <div class="k-desc">Toggle webcam visibility</div>
-          <div class="k-hint">Show or hide camera in other apps</div>
-        </div>
-        <div class="kbd-keys"><kbd>V</kbd></div>
-      </div>
-      <div class="kbd-row">
-        <div>
-          <div class="k-desc">Force reconnect camera</div>
-          <div class="k-hint">Use if stream stalls or camera disconnects</div>
-        </div>
-        <div class="kbd-keys"><kbd>R</kbd></div>
-      </div>
-
-      <!-- ── Interface ── -->
-      <div class="kbd-section-label">Interface</div>
-      <div class="kbd-row">
-        <div><div class="k-desc">Show / hide this panel</div></div>
-        <div class="kbd-keys"><kbd>?</kbd></div>
-      </div>
-      <div class="kbd-row">
-        <div><div class="k-desc">Close overlay or modal</div></div>
+        <div class="k-desc">Close a window</div>
         <div class="kbd-keys"><kbd class="wide">Esc</kbd></div>
       </div>
 
       <div class="kbd-panel-footer">
-        <span>Shortcuts work everywhere except text fields</span>
+        <button class="btn btn-sm" @click="showShortcuts = false; page = 'settings'; $nextTick(function () { document.getElementById('shortcut-settings').scrollIntoView(); })">Change keys</button>
         <button class="btn btn-sm" @click="showShortcuts = false">Close</button>
       </div>
     </div>
@@ -1782,6 +1687,21 @@ function dashboard() {
     page: 'home',
     showPreview: false,
     showShortcuts: false,
+    shortcutKeys: {},         // keys the user changed, by action
+    capturing: '',            // action waiting for its new key
+    shortcutList: [
+      { id: 'home', label: 'Go to Overview', key: 'h' },
+      { id: 'controls', label: 'Go to the camera controls', key: 'c' },
+      { id: 'media', label: 'Go to Photos and videos', key: 'm' },
+      { id: 'setup', label: 'Go to Wi‑Fi and Bluetooth', key: 'u' },
+      { id: 'settings', label: 'Go to Settings', key: 's' },
+      { id: 'diagnostics', label: 'Go to Advanced', key: 'd' },
+      { id: 'preview', label: 'Open or close the large live preview', key: 'l' },
+      { id: 'pause', label: 'Pause or resume the picture', key: 'p' },
+      { id: 'hide', label: 'Hide or show the picture in other apps', key: 'v' },
+      { id: 'reconnect', label: 'Reconnect the camera', key: 'r' },
+      { id: 'help', label: 'Show or hide this list', key: '?' },
+    ],
     _previewTimer: null,      // interval handle for live-preview frame refresh
     previewError: '',         // user-facing reason the preview can't show yet
 
@@ -1852,11 +1772,15 @@ function dashboard() {
     presetGroups: [],
     activeGroup: 0,
     zoomPercent: 0,
+    zoomError: '',
+    recording: { settings: [], busy: false, error: '' },
 
     // ── Media Browser ──
     mediaFiles: [],
     mediaLoading: false,
     selectedMedia: null,
+    mediaError: '',
+    viewer: { src: '', path: '', small: false, failed: false },
 
     // ── Internal ──
     _token: params.get('token') || '',
@@ -1910,6 +1834,7 @@ function dashboard() {
         this.presetGroups = [];
         this.mediaFiles = [];
         this.selectedMedia = null;
+        this.recording = { settings: [], busy: false, error: '' };
         this.camState.battery = -1;
         this.camState.encoding = false;
       }
@@ -1977,9 +1902,40 @@ function dashboard() {
       }).catch(function (e) { self._toast(e.message, 'error', 6000); self._loadSettings(); })
         .finally(function () { self.busy = false; });
     },
-    offers(kind, name) {
-      var list = this.supported[kind];
-      return !list || !list.length || list.indexOf(name) >= 0;
+    // ── Choices: what the connected camera lists, or the usual ones until it has ──
+    resolutionChoices() {
+      var list = this.supported.resolutions;
+      return list.length ? list.slice().reverse() : ['1080p', '720p', '480p'];
+    },
+    fovChoices() { return this.supported.fovs.length ? this.supported.fovs : ['wide', 'linear', 'narrow', 'superview']; },
+    resolutionLabel(r) { return r.split('@')[0]; },
+    fovLabel(f) { return { wide: 'Wide', linear: 'Linear (no fisheye)', narrow: 'Narrow', superview: 'SuperView' }[f] || f; },
+    isHeavy(r) {
+      var m = /^([\d.]+)\s*(k?)/i.exec(r || '');
+      return !!m && (m[2] ? parseFloat(m[1]) >= 2 : parseFloat(m[1]) > 1080);
+    },
+
+    // ── What the camera can record ──
+    loadRecording() {
+      var self = this;
+      this.recording.busy = true; this.recording.error = '';
+      return apiGet('/api/camera/recording-settings').then(function (d) {
+        if (!d || !d.ok) throw new Error((d && d.error) || 'The camera did not answer.');
+        self.recording.settings = d.settings;
+        self.camState.encoding = d.recording;
+        if (!self.presetGroups.length) self.loadPresets();
+        if (!d.settings.length) self.recording.error = self.status.transport
+          ? 'The camera does not tell this while it is a webcam. Turn the webcam off, then try again.'
+          : 'This camera does not list its settings.';
+      }).catch(function (e) { self.recording.error = e.message; })
+        .finally(function () { self.recording.busy = false; });
+    },
+    setRecording(setting, option) {
+      var self = this;
+      apiAct('/api/camera/recording-settings', { setting: setting, option: parseInt(option) })
+        .then(function () { self._toast('Recording setting changed', 'success'); })
+        .catch(function (e) { self._toast(e.message, 'error', 6000); })
+        .finally(function () { self.recording.settings = []; self.loadRecording(); });  // Each choice changes the others
     },
     copyText(text, message) {
       var self = this;
@@ -2064,6 +2020,7 @@ function dashboard() {
           });
           if (s.debug_logging !== undefined) self.settings.debug_logging = s.debug_logging;
           self.settings.auto_start = s.auto_start === true;
+          self.shortcutKeys = s.shortcuts || {};
         }
       }).catch(function () {});
     },
@@ -2080,97 +2037,87 @@ function dashboard() {
     },
 
     // ── Keyboard shortcuts ──
+    keyFor(id) {
+      if (id in this.shortcutKeys) return this.shortcutKeys[id];
+      return this.shortcutList.find(function (a) { return a.id === id; }).key;
+    },
+    keyLabel(id) {
+      return this.keyFor(id).split('+').map(function (p) { return p.length === 1 ? p.toUpperCase() : p; }).join(' + ');
+    },
+    // "k", "?", "F2", "Ctrl+Alt+k"; '' for a key that cannot be a shortcut
+    _keyOf(e) {
+      var key = e.key === '+' ? 'Plus' : e.key;
+      if (!key || ['Control', 'Shift', 'Alt', 'AltGraph', 'Meta', 'Tab', 'Enter', ' ', 'Escape', 'Dead', 'Process', 'Unidentified'].includes(key)) return '';
+      if (key.length === 1) key = key.toLowerCase();
+      return (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + (e.metaKey ? 'Meta+' : '')
+        + (e.shiftKey && key.length > 1 ? 'Shift+' : '') + key;
+    },
+    assignKey(id, key) {
+      var self = this;
+      var other = key && this.shortcutList.find(function (a) { return a.id !== id && self.keyFor(a.id) === key; });
+      var keys = Object.assign({}, this.shortcutKeys);
+      keys[id] = key;
+      if (other) keys[other.id] = '';
+      this._saveShortcuts(keys, other ? 'Key moved here from: ' + other.label : 'Shortcut saved');
+    },
+    resetShortcuts() { this._saveShortcuts({}, 'Original keys are back'); },
+    _saveShortcuts(keys, message) {
+      this.shortcutKeys = keys;
+      this.capturing = '';
+      this._act('/api/settings', { shortcuts: keys }, message);
+    },
+    _runShortcut(id) {
+      var self = this;
+      var actions = {
+        home: function () { self.page = 'home'; },
+        controls: function () {
+          self.page = 'home';
+          self.$nextTick(function () { document.getElementById('controls').scrollIntoView(); });
+        },
+        media: function () { self.openMedia(); },
+        setup: function () { self.page = 'setup'; },
+        settings: function () { self.page = 'settings'; },
+        diagnostics: function () { self.page = 'diagnostics'; },
+        preview: function () { if (self.showPreview) self.closePreview(); else self.openPreview(); },
+        pause: function () { self.togglePause(); },
+        hide: function () { self.toggleVisibility(); },
+        reconnect: function () { self.reconnect(); },
+        help: function () { self.showShortcuts = !self.showShortcuts; },
+      };
+      actions[id]();
+    },
     _setupKeyboard() {
       var self = this;
+      var tabbed = false;  // A dropdown reached with Tab needs its letter keys; after a click it does not
+      document.addEventListener('pointerdown', function () { tabbed = false; }, true);
       document.addEventListener('keydown', function (e) {
-        // Skip when user is typing in an input/textarea/select
-        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
-        // Skip if any modifier key is held (Ctrl, Alt, Meta) — don't interfere with browser shortcuts
-        if (e.ctrlKey || e.altKey || e.metaKey) return;
-
-        switch (e.key) {
-          // ── Navigation shortcuts ──
-          case 'h':
-          case 'H':
-            e.preventDefault();
-            self.page = 'home';
-            self._toast('Overview', 'info', 1500);
-            break;
-
-          case 's':
-          case 'S':
-            e.preventDefault();
-            self.page = 'settings';
-            self._toast('Settings', 'info', 1500);
-            break;
-
-          case 'd':
-          case 'D':
-            e.preventDefault();
-            self.page = 'diagnostics';
-            self._toast('Advanced', 'info', 1500);
-            break;
-
-          case 'u':
-          case 'U':
-            e.preventDefault();
-            self.page = 'setup';
-            self._toast('Connect', 'info', 1500);
-            break;
-
-          case 'c':
-          case 'C':
-            e.preventDefault();
-            self.page = 'camera';
-            self.refreshCameraState();
-            self.loadPresets();
-            self._toast('Camera Control', 'info', 1500);
-            break;
-
-          case 'm':
-          case 'M':
-            e.preventDefault();
-            self.page = 'media';
-            if (!self.mediaFiles.length) self.loadMediaList();
-            self._toast('Media Browser', 'info', 1500);
-            break;
-
-          // ── Camera action shortcuts ──
-          case 'l':
-          case 'L':
-            e.preventDefault();
-            if (self.showPreview) self.closePreview(); else self.openPreview();
-            break;
-
-          case 'p':
-          case 'P':
-            e.preventDefault();
-            self.togglePause();
-            break;
-
-          case 'v':
-          case 'V':
-            e.preventDefault();
-            self.toggleVisibility();
-            break;
-
-          case 'r':
-          case 'R':
-            e.preventDefault();
-            self.reconnect();
-            break;
-
-          // ── UI shortcuts ──
-          case '?':
-            e.preventDefault();
-            self.showShortcuts = !self.showShortcuts;
-            break;
-
-          case 'Escape':
-            if (self.showShortcuts) { e.preventDefault(); self.showShortcuts = false; }
-            else if (self.showPreview) { e.preventDefault(); self.closePreview(); }
-            break;
+        if (e.key === 'Tab') tabbed = true;
+        if (e.repeat || e.isComposing) return;
+        if (self.capturing) {
+          if (e.key === 'Escape') { e.preventDefault(); self.capturing = ''; return; }
+          var chosen = self._keyOf(e);
+          if (chosen) { e.preventDefault(); self.assignKey(self.capturing, chosen); }
+          return;
         }
+        if (e.key === 'Escape') {
+          if (self.showShortcuts) self.showShortcuts = false;
+          else if (self.selectedMedia) self.closeFile();
+          else if (self.showPreview) self.closePreview();
+          return;
+        }
+        var t = e.target;
+        if (t.tagName === 'TEXTAREA' || t.isContentEditable || (t.tagName === 'SELECT' && tabbed)) return;
+        if (t.tagName === 'INPUT' && !['range', 'checkbox', 'radio', 'button'].includes(t.type)) return;
+        if (self.wizard.show) return;
+        if (self.selectedMedia) {
+          if (t.tagName !== 'VIDEO' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) self.stepFile(e.key === 'ArrowLeft' ? -1 : 1);
+          return;
+        }
+        var key = self._keyOf(e);
+        var action = key && self.shortcutList.find(function (a) { return self.keyFor(a.id) === key; });
+        if (!action) return;
+        e.preventDefault();
+        self._runShortcut(action.id);
       });
     },
 
@@ -2322,7 +2269,14 @@ function dashboard() {
       };
       return d[key] || '';
     },
-    setZoom() { this._act('/api/camera/zoom', { percent: parseInt(this.zoomPercent) }); },
+    setZoom() {
+      var self = this;
+      this.zoomError = '';
+      apiAct('/api/camera/zoom', { percent: parseInt(this.zoomPercent) }).catch(function () {
+        self.zoomPercent = 0;
+        self.zoomError = 'The camera refused to zoom. A HERO13 does so while it is a webcam. Choose a narrower field of view instead.';
+      });
+    },
     rebootCamera() { this._act('/api/camera/reboot', {}, 'The camera is restarting'); },
     sleepCamera() { this._act('/api/camera/sleep', {}, 'The camera is going to sleep'); },
     wakeCamera() {
@@ -2395,16 +2349,60 @@ function dashboard() {
       });
     },
 
-    // ── Media Browser methods ──
+    // ── Photos and videos ──
+    canReachFiles() { return !!this.status.transport || this.status.off; },
+    openMedia() {
+      this.page = 'media';
+      if (!this.mediaFiles.length) this.loadMediaList();
+    },
+    mediaUrl(kind, path, version) {
+      return '/api/media/' + kind + '?path=' + encodeURIComponent(path) + '&token=' + encodeURIComponent(this._token) + (version ? '&v=' + version : '');
+    },
+    // The camera stores its local time as if it were UTC
+    cameraDate(seconds) {
+      return new Date(seconds * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
+    },
     loadMediaList() {
       var self = this;
-      if (!this.status.transport) return;
+      if (!this.canReachFiles() || this.mediaLoading) return;
       this.mediaLoading = true;
+      this.mediaError = '';
       apiGet('/api/media/list').then(function (d) {
-        if (d && d.ok) self.mediaFiles = d.files || [];
-        else self._toast((d && d.error) || 'Could not read the camera\'s files.', 'error');
-      }).catch(function () { self._toast('Could not read the camera\'s files.', 'error'); })
-        .finally(function () { self.mediaLoading = false; });
+        if (!d || !d.ok) throw new Error((d && d.error) || '');
+        self.mediaFiles = (d.files || []).sort(function (a, b) { return b.created - a.created; });
+      }).catch(function (e) {
+        self.mediaError = e.message || 'Could not read the camera\'s files.';
+        self._toast(self.mediaError, 'error');
+      }).finally(function () { self.mediaLoading = false; });
+    },
+    openFile(file, path) {
+      this.selectedMedia = file;
+      path = path || file.members[0] || file.path;
+      var small = file.video ? file.proxy : path;
+      this.viewer = {
+        path: path, failed: false, small: !!small,
+        src: file.video ? this.mediaUrl('view', small || path) : this.mediaUrl('thumbnail', path, file.created) + '&large=1',
+      };
+    },
+    // No small version after all: try the original, then give up
+    viewerFailed() {
+      if (!this.selectedMedia) return;
+      if (this.viewer.small) { this.viewer.small = false; this.viewer.src = this.mediaUrl('view', this.viewer.path); }
+      else this.viewer.failed = true;
+    },
+    closeFile() { this.selectedMedia = null; },
+    // The next photo of a burst, otherwise the next file, as [file, path]
+    nextFile(step) {
+      var file = this.selectedMedia;
+      if (!file) return null;
+      var member = file.members[file.members.indexOf(this.viewer.path) + step];
+      if (file.members.length && member) return [file, member];
+      var other = this.mediaFiles[this.mediaFiles.indexOf(file) + step];
+      return other ? [other, step < 0 ? other.members[other.members.length - 1] : undefined] : null;
+    },
+    stepFile(step) {
+      var next = this.nextFile(step);
+      if (next) this.openFile(next[0], next[1]);
     },
     deleteMedia(path) {
       var self = this;
@@ -2563,7 +2561,7 @@ function dashboard() {
 
     // ── Camera controls ──
     setResolution() {
-      this._act('/api/camera/resolution', { resolution: this.controls.resolution }, 'Now ' + this.controls.resolution);
+      this._act('/api/camera/resolution', { resolution: this.controls.resolution }, 'Now ' + this.resolutionLabel(this.controls.resolution));
     },
     setFov() { this._act('/api/camera/fov', { fov: this.controls.fov }, 'Field of view changed'); },
 
