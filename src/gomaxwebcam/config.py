@@ -179,6 +179,8 @@ class DashboardSection:
     auto_start: bool = False
     # Open the dashboard browser window automatically on startup.
     open_browser_on_start: bool = True
+    # Show everything in the dashboard, not only the basics.
+    advanced_view: bool = False
     # Changed keyboard shortcuts, as "action=key". "action=" switches one off.
     shortcuts: list[str] = field(default_factory=list)
 

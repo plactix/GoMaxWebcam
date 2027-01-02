@@ -2,6 +2,9 @@
 
 ## 2.2.0 (not released yet)
 
+- **A new look with two views.** Basic shows the picture and what you need in a call, on one screen. Advanced adds recording,
+  modes, zoom, connections and diagnostics. The app remembers which one you use.
+- **The live picture on the page moves more smoothly**, at 15 instead of 5 frames per second.
 - **Camera controls are on the main screen, under the live picture.** The picture stays in view while you change them.
 - **Look at the photos and videos on the camera** in the page Media: play videos, step through bursts, download. Works over
   USB and home Wi-Fi, also while the webcam is turned off.

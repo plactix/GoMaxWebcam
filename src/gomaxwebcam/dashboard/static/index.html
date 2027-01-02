@@ -1,928 +1,614 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>GoMaxWebcam</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%2322c55e'/%3E%3C/svg%3E">
-
-<!-- Bundled locally — zero CDN requests -->
-<link rel="stylesheet" href="/static/pico.min.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6.5' fill='%23242424' stroke='%23f3f3f3' stroke-width='2'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%233ddc84'/%3E%3C/svg%3E">
 
 <style>
-/* ═══════════════════════════════════════════════════════
-   GoPro-Inspired Dark Theme — GoMaxWebcam v2 Dashboard
-   ═══════════════════════════════════════════════════════ */
-
+/* Greys without any tint, as in a room for judging pictures: the camera's picture and the
+   status lamps are the only colours on the page. Lettering is DIN, as on lenses. */
 :root {
-  --gp-bg:        #0b0d10;
-  --gp-surface:   #13161b;
-  --gp-card:      #191d24;
-  --gp-border:    #252a33;
-  --gp-border-hi: #3a4050;
-  --gp-text:      #e4e7ec;
-  --gp-muted:     #98a1b0;
-  --gp-blue:      #0d6efd;
-  --gp-green:     #22c55e;
-  --gp-yellow:    #eab308;
-  --gp-red:       #ef4444;
-  --gp-cyan:      #06b6d4;
-  --gp-accent:    #3b82f6;
-  --gp-sidebar-w: 220px;
-  --gp-topbar-h:  52px;
+  --bg: #242424;
+  --panel: #2e2e2e;
+  --well: #1b1b1b;
+  --control: #414141;
+  --control-hi: #505050;
+  --line: #454545;
+  --edge: #7c7c7c;
+  --ink: #f3f3f3;
+  --muted: #b8b8b8;
+  --live: #3ddc84;
+  --wait: #ffb52e;
+  --bad: #ff6a5f;
 
-  --pico-background-color: var(--gp-bg);
-  --pico-card-background-color: var(--gp-card);
-  --pico-card-border-color: var(--gp-border);
-  --pico-primary: var(--gp-accent);
+  --gap: 16px;
+  --radius: 14px;
+  --radius-in: 9px;
+  --bar: 60px;
+  /* One measure for everything. It follows the window's height, so that the picture and the
+     basic controls fit on one screen. */
+  --col: clamp(640px, calc((100vh - 372px) * 16 / 9), 1120px);
+  --din: Bahnschrift, 'DIN Alternate', 'DIN 2014', Barlow, 'Avenir Next', 'Noto Sans', sans-serif;
+  --text: Bahnschrift, 'Avenir Next', Barlow, 'Noto Sans', sans-serif;
+  --ease: cubic-bezier(.2, .7, .2, 1);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: var(--gp-bg); color: var(--gp-text); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+html { background: var(--bg); scrollbar-gutter: stable; -webkit-text-size-adjust: 100%; }
+body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); font: 400 15px/1.5 var(--text); }
+h1, h2, h3, p, ul, ol { margin: 0; }
+h1, h2, h3 { font-family: var(--din); font-weight: 600; line-height: 1.25; text-wrap: balance; }
+h1 { font-size: 24px; }
+h2 { font-size: 17px; }
+p { max-width: 84ch; }
+a { color: var(--ink); text-underline-offset: 3px; }
+button, input, select, textarea { font: inherit; color: inherit; margin: 0; }
+img, video { display: block; }
+[x-cloak] { display: none !important; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.muted { color: var(--muted); font-size: 14px; }
+.nums { font-variant-numeric: tabular-nums; }
 
-/* ── Sidebar ── */
-.sidebar {
-  position: fixed; top: 0; left: 0; bottom: 0;
-  width: var(--gp-sidebar-w);
-  background: var(--gp-surface);
-  border-right: 1px solid var(--gp-border);
-  display: flex; flex-direction: column;
-  z-index: 100;
-}
-.sidebar-brand {
-  height: var(--gp-topbar-h);
-  display: flex; align-items: center; gap: 10px;
-  padding: 0 18px;
-  border-bottom: 1px solid var(--gp-border);
-  font-weight: 700; font-size: 1rem; letter-spacing: -0.02em;
-  white-space: nowrap;
-}
-.sidebar-brand .brand-dot {
-  width: 10px; height: 10px; border-radius: 50%; background: var(--gp-accent);
-  flex-shrink: 0;
-}
-.sidebar-nav { flex: 1; padding: 12px 10px; display: flex; flex-direction: column; justify-content: flex-start; gap: 2px; }
-.sidebar-nav a {
-  display: flex; align-items: center; gap: 10px;
-  padding: 10px 14px; border-radius: 8px;
-  color: var(--gp-muted); text-decoration: none;
-  font-size: 0.875rem; font-weight: 500;
-  transition: background 0.15s, color 0.15s;
-  cursor: pointer;
-}
-.sidebar-nav a:hover { background: rgba(255,255,255,0.04); color: var(--gp-text); }
-.sidebar-nav a.active { background: rgba(59,130,246,0.12); color: var(--gp-accent); }
-.sidebar-nav a svg { width: 18px; height: 18px; flex-shrink: 0; }
-.sidebar-footer {
-  padding: 12px 18px; border-top: 1px solid var(--gp-border);
-  font-size: 0.7rem; color: var(--gp-muted);
-}
+/* Height of the picture. Advanced keeps it lower, so that the controls fit under it. */
+body { --pic: calc(min(100vw - 40px, var(--col)) * 9 / 16); }
+body.advanced { --pic: min(44vh, calc(min(100vw - 40px, var(--col)) * 9 / 16)); }
 
-/* ── Main content ── */
-.main-area {
-  margin-left: var(--gp-sidebar-w);
-  height: 100vh;
-  overflow-y: auto;
-  padding: 24px 32px 48px;
-  background: var(--gp-bg);
+/* Basic view leaves these out */
+body:not(.advanced) .adv { display: none !important; }
+
+/* ── Top bar ── */
+.topbar {
+  position: sticky; top: 0; z-index: 100; height: var(--bar); padding: 0 20px;
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 20px;
+  background: var(--bg); border-bottom: 1px solid var(--line);
 }
+.brand { display: flex; align-items: center; gap: 10px; font: 600 17px/1 var(--din); white-space: nowrap; }
+.lens { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--ink); display: grid; place-items: center; flex-shrink: 0; }
+.lens::after, .lamp { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--edge); transition: background .3s; }
+.lens.cam-live::after { background: var(--live); }
+.lens.cam-reconnecting::after { background: var(--wait); animation: blink 1.2s ease-in-out infinite; }
+.lens.cam-error::after { background: var(--bad); }
+@keyframes blink { 50% { opacity: .35; } }
+
+.nav { display: flex; gap: 4px; }
+.nav button {
+  position: relative; height: var(--bar); padding: 0 14px; border: 0; background: none; cursor: pointer;
+  color: var(--muted); white-space: nowrap; transition: color .15s;
+}
+.nav button:hover { color: var(--ink); }
+.nav button::after {
+  content: ''; position: absolute; left: 14px; right: 14px; bottom: -1px; height: 3px; background: var(--ink);
+  transform: scaleX(0); transition: transform .25s var(--ease);
+}
+.nav button[aria-current] { color: var(--ink); }
+.nav button[aria-current]::after { transform: none; }
+.nav svg { display: none; width: 22px; height: 22px; }
+.nav .short { display: none; }
+
+/* ── Basic / Advanced, and every other choice between a few things ── */
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 3px; padding: 3px; background: var(--well); border-radius: calc(var(--radius-in) + 3px); }
+.seg button {
+  min-height: 38px; padding: 0 4px; border: 0; border-radius: var(--radius-in); background: none; cursor: pointer;
+  color: var(--muted); white-space: nowrap; transition: background .18s, color .18s;
+}
+.seg button:hover { color: var(--ink); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: #1b1b1b; }
+.view-switch { justify-self: end; position: relative; width: 196px; }
+.view-switch::before {
+  content: ''; position: absolute; inset: 3px auto 3px 3px; width: calc(50% - 4.5px); border-radius: var(--radius-in);
+  background: var(--ink); transition: transform .28s var(--ease);
+}
+body.advanced .view-switch::before { transform: translateX(calc(100% + 3px)); }
+.view-switch button { position: relative; min-height: 32px; }
+.view-switch button[aria-pressed="true"] { background: none; }
+
+/* ── Pages ── */
+main { width: min(100% - 40px, var(--col)); margin: 0 auto; padding: 16px 0 48px; }
 .page { display: none; }
-.page.active { display: block; }
+.page.active { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); animation: page-in .28s var(--ease); }
+@keyframes page-in { from { opacity: 0; transform: translateY(8px); } }
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 56px; }
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); }
+/* A whole number of equal columns, whatever the width */
+.equal { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
 
-/* ── Page header ── */
-.page-header {
-  display: flex; align-items: center; justify-content: space-between;
-  margin-bottom: 24px;
-}
-.page-header h2 { margin: 0; font-size: 1.35rem; font-weight: 700; }
-
-/* ── Cards ── */
-.card {
-  background: var(--gp-card);
-  border: 1px solid var(--gp-border);
-  border-radius: 12px;
-  padding: 20px;
-  margin-bottom: 16px;
-}
-.card-title {
-  font-size: 0.7rem; font-weight: 600; text-transform: uppercase;
-  letter-spacing: 0.06em; color: var(--gp-muted); margin-bottom: 14px;
-}
-
-/* ── Status dot ── */
-.status-dot {
-  display: inline-block; width: 10px; height: 10px; border-radius: 50%;
-  margin-right: 8px; vertical-align: middle; background: var(--gp-muted);
-}
-.status-dot.streaming  { background: var(--gp-green); box-shadow: 0 0 8px var(--gp-green); }
-.status-dot.connecting { background: var(--gp-yellow); box-shadow: 0 0 8px var(--gp-yellow); }
-.status-dot.error      { background: var(--gp-red); box-shadow: 0 0 8px var(--gp-red); }
-.status-dot.freeze_frame { background: var(--gp-cyan); box-shadow: 0 0 8px var(--gp-cyan); }
-
-/* ── Stat grid ── */
-.stat-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 12px;
-}
-.stat-item {
-  background: var(--gp-surface);
-  border: 1px solid var(--gp-border);
-  border-radius: 8px;
-  padding: 12px 14px;
-}
-.stat-label { font-size: 0.68rem; color: var(--gp-muted); text-transform: uppercase; letter-spacing: 0.05em; }
-.stat-value { font-size: 1.15rem; font-weight: 700; margin-top: 4px; }
-
-/* ── Big status hero ── */
-.hero-status {
-  display: flex; align-items: center; gap: 14px;
-  padding: 16px 0; margin-bottom: 8px;
-}
-.hero-status .big-dot { width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0; }
-.hero-status .big-dot.streaming  { background: var(--gp-green); box-shadow: 0 0 12px var(--gp-green); }
-.hero-status .big-dot.connecting { background: var(--gp-yellow); box-shadow: 0 0 12px var(--gp-yellow); }
-.hero-status .big-dot.error      { background: var(--gp-red); box-shadow: 0 0 12px var(--gp-red); }
-.hero-status .big-dot.freeze_frame { background: var(--gp-cyan); box-shadow: 0 0 12px var(--gp-cyan); }
-.hero-status .big-dot.paused     { background: var(--gp-muted); }
-.hero-label { font-size: 1.3rem; font-weight: 700; }
-
-/* ── Preview button ── */
-.btn-preview {
-  display: inline-flex; align-items: center; gap: 8px;
-  padding: 10px 20px; border-radius: 8px;
-  background: var(--gp-accent); color: #fff;
-  border: none; cursor: pointer; font-weight: 600; font-size: 0.85rem;
-  transition: background 0.15s;
-}
-.btn-preview:hover { background: #2563eb; }
+/* Panels beside each other are equally tall, with their buttons on one line at the bottom */
+.card { display: flex; flex-direction: column; gap: 14px; padding: 20px; background: var(--panel); border-radius: var(--radius); min-width: 0; }
+.card > .foot { margin-top: auto; }
 
 /* ── Buttons ── */
 .btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  padding: 8px 16px; border-radius: 8px;
-  font-size: 0.82rem; font-weight: 600;
-  border: 1px solid var(--gp-border);
-  background: var(--gp-surface); color: var(--gp-text);
-  cursor: pointer; transition: all 0.15s;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 44px; padding: 8px 18px; border: 0; border-radius: var(--radius-in);
+  background: var(--control); color: var(--ink); text-decoration: none; text-align: center; line-height: 1.2; cursor: pointer;
+  transition: background .15s, transform .12s, opacity .15s;
 }
-.btn:hover { border-color: var(--gp-border-hi); background: var(--gp-card); }
-.btn.primary { background: var(--gp-accent); color: #fff; border-color: var(--gp-accent); }
-.btn.primary:hover { background: #2563eb; }
-.btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.btn-sm { padding: 5px 12px; font-size: 0.78rem; }
+.btn:hover { background: var(--control-hi); }
+.btn:active { transform: scale(.985); }
+.btn.primary, .btn[aria-pressed="true"] { background: var(--ink); color: #1b1b1b; }
+.btn.primary:hover { background: #fff; }
+.btn.danger { color: var(--bad); }
+.btn.small { min-height: 38px; padding: 6px 14px; }
+/* Most actions are done sooner than this delay, so nothing flickers */
+:is(.btn, .tile, .seg button, select, input):disabled { opacity: .5; cursor: not-allowed; transition: opacity .15s .3s; }
+.btn[data-off]:disabled { transition: none; }
+.equal .btn, .wide { width: 100%; }
 
-/* ── Transport list ── */
-.transport-list { list-style: none; padding: 0; margin: 0; }
-.transport-list li {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 14px; margin-bottom: 6px;
-  background: var(--gp-surface);
-  border: 1px solid var(--gp-border);
-  border-radius: 8px;
-  transition: border-color 0.15s;
+/* ── Fields ── */
+label, .label { display: block; font-size: 14px; color: var(--muted); margin-bottom: 6px; }
+select, input:is([type="text"], [type="password"], .box), textarea {
+  width: 100%; min-height: 44px; padding: 9px 12px; border: 1px solid var(--edge); border-radius: var(--radius-in);
+  background: var(--well); color: var(--ink);
 }
-.transport-list li.active { border-color: var(--gp-green); }
-.transport-list .handle { color: var(--gp-muted); margin-right: 8px; font-size: 1rem; }
-.transport-list .t-name { font-weight: 600; font-size: 0.88rem; }
-.transport-list .t-actions { display: flex; gap: 4px; }
+select {
+  appearance: none; padding-right: 36px; cursor: pointer; text-overflow: ellipsis;
+  background: var(--well) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b8b8b8' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 11px center / 16px;
+}
+::placeholder { color: #9a9a9a; }
+input:is([type="checkbox"], [type="radio"]) { accent-color: var(--ink); width: 18px; height: 18px; flex-shrink: 0; }
+input[type="range"] { appearance: none; width: 100%; height: 44px; margin: 0; background: none; cursor: pointer; }
+input[type="range"]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: var(--control-hi); }
+input[type="range"]::-moz-range-track { height: 6px; border-radius: 3px; background: var(--control-hi); }
+input[type="range"]::-webkit-slider-thumb { appearance: none; width: 22px; height: 22px; margin-top: -8px; border-radius: 50%; background: var(--ink); }
+input[type="range"]::-moz-range-thumb { width: 22px; height: 22px; border: 0; border-radius: 50%; background: var(--ink); }
+progress { appearance: none; display: block; width: 100%; height: 4px; border: 0; border-radius: 2px; overflow: hidden; background: var(--control); }
+progress::-webkit-progress-bar { background: var(--control); }
+progress::-webkit-progress-value { background: var(--ink); transition: width .3s; }
+progress::-moz-progress-bar { background: var(--ink); }
 
-/* ── Form controls ── */
-.form-group { margin-bottom: 16px; }
-.form-group label {
-  display: block; font-size: 0.75rem; font-weight: 600;
-  text-transform: uppercase; letter-spacing: 0.04em;
-  color: var(--gp-muted); margin-bottom: 6px;
-}
-.form-group select, .form-group input[type="text"] {
-  width: 100%; padding: 8px 12px; border-radius: 8px;
-  background: var(--gp-surface); border: 1px solid var(--gp-border);
-  color: var(--gp-text); font-size: 0.88rem;
-}
-.form-group select:focus, .form-group input:focus {
-  outline: none; border-color: var(--gp-accent);
-}
-.form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.switch { position: relative; display: block; width: 50px; height: 30px; margin: 0 0 0 auto; }
+.switch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; z-index: 1; }
+.switch span { position: absolute; inset: 0; border-radius: 15px; background: var(--well); border: 1px solid var(--edge); transition: background .2s, border-color .2s; }
+.switch span::after { content: ''; position: absolute; top: 4px; left: 4px; width: 20px; height: 20px; border-radius: 50%; background: var(--muted); transition: transform .25s var(--ease), background .2s; }
+.switch input:checked + span { background: var(--ink); border-color: var(--ink); }
+.switch input:checked + span::after { transform: translateX(20px); background: #1b1b1b; }
+.switch input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }
 
-/* ── Toggle switch ── */
-.toggle-row {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--gp-border);
-}
-.toggle-row:last-child { border-bottom: none; }
-.toggle-label { font-size: 0.88rem; font-weight: 500; }
-.toggle-desc { font-size: 0.75rem; color: var(--gp-muted); margin-top: 2px; }
-.toggle-switch {
-  position: relative; width: 44px; height: 24px; flex-shrink: 0;
-}
-.toggle-switch input { opacity: 0; width: 0; height: 0; }
-.toggle-switch .slider {
-  position: absolute; inset: 0; border-radius: 12px;
-  background: var(--gp-border-hi); cursor: pointer;
-  transition: background 0.2s;
-}
-.toggle-switch .slider::before {
-  content: ''; position: absolute;
-  width: 18px; height: 18px; border-radius: 50%;
-  left: 3px; top: 3px; background: #fff;
-  transition: transform 0.2s;
-}
-.toggle-switch input:checked + .slider { background: var(--gp-accent); }
-.toggle-switch input:checked + .slider::before { transform: translateX(20px); }
+/* ── Overview ── */
+.status { display: flex; align-items: center; gap: 14px; min-height: 56px; }
+.status .lamp { width: 14px; height: 14px; flex-shrink: 0; }
+.lamp.streaming { background: var(--live); }
+.lamp.connecting, .lamp.freeze_frame { background: var(--wait); animation: blink 1.2s ease-in-out infinite; }
+.lamp.error { background: var(--bad); }
+.status-text { flex: 1; min-width: 0; }
+.status-side { text-align: right; flex-shrink: 0; }
 
-/* ── Charts ── */
-.chart-wrap {
-  position: relative; width: 100%; height: 160px;
-  background: #0d0f12;
-  border: 1px solid var(--gp-border);
-  border-radius: 8px;
-  overflow: hidden; margin-bottom: 12px;
-}
-.chart-wrap canvas { width: 100%; height: 100%; display: block; }
-.chart-title {
-  position: absolute; top: 8px; left: 12px;
-  font-size: 0.68rem; color: var(--gp-muted);
-  text-transform: uppercase; letter-spacing: 0.04em;
-  pointer-events: none; z-index: 1;
-}
+.live-stage { position: sticky; top: var(--bar); z-index: 20; margin: -8px 0; padding: 8px 0; background: var(--bg); }
+.live-view { position: relative; display: grid; grid-template: 100% / 100%; place-items: center; height: var(--pic); background: var(--well); border-radius: var(--radius); overflow: hidden; }
+.live-view img { width: 100%; height: 100%; object-fit: contain; grid-area: 1 / 1; }
+.live-view.empty { grid-template-rows: auto; height: auto; min-height: var(--pic); overflow: visible; }
+.live-badge { position: absolute; top: 12px; left: 12px; display: flex; align-items: center; gap: 8px; padding: 4px 11px; border-radius: 8px; background: rgba(0, 0, 0, .72); font-size: 14px; }
+.start { display: grid; justify-items: center; gap: 16px; padding: 24px; text-align: center; max-width: 640px; }
+.start ol { padding-left: 22px; text-align: left; line-height: 1.6; }
+.start li + li { margin-top: 6px; }
+.start .equal { width: 100%; }
 
-/* ── Health badge ── */
-.health-badge {
-  display: inline-block; font-size: 0.68rem; font-weight: 700;
-  padding: 3px 10px; border-radius: 10px; text-transform: uppercase;
-  vertical-align: middle; margin-left: 8px;
+#controls { display: grid; gap: var(--gap); scroll-margin-top: calc(var(--bar) + var(--pic) + 24px); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 8px; }
+.tile {
+  display: grid; justify-items: center; align-content: center; gap: 5px; height: 74px; padding: 6px 2px; border: 0; border-radius: var(--radius-in);
+  background: var(--control); color: var(--ink); line-height: 1.15; cursor: pointer; transition: background .18s, color .18s, transform .12s;
 }
-.health-healthy { background: #16a34a22; color: var(--gp-green); border: 1px solid var(--gp-green); }
-.health-degraded { background: #eab30822; color: var(--gp-yellow); border: 1px solid var(--gp-yellow); }
-.health-unhealthy { background: #ef444422; color: var(--gp-red); border: 1px solid var(--gp-red); }
-.health-unknown { background: #64748b22; color: var(--gp-muted); border: 1px solid var(--gp-muted); }
+.tile:hover { background: var(--control-hi); }
+.tile:active { transform: scale(.985); }
+.tile[aria-pressed="true"] { background: var(--ink); color: #1b1b1b; }
+.tile b { font: 600 20px/1.2 var(--din); height: 24px; }
+.tile svg { width: 40px; height: 24px; overflow: visible; }
+.tile span { font-size: 14px; }
+.notice { max-width: none; padding: 12px 16px; border-left: 3px solid var(--wait); background: var(--panel); border-radius: 0 var(--radius-in) var(--radius-in) 0; }
 
-/* ── Diagnostics stats row ── */
-.diag-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0; }
-.diag-stat {
-  background: var(--gp-surface); border: 1px solid var(--gp-border);
-  border-radius: 8px; padding: 10px 12px; text-align: center;
-}
-.diag-stat .ds-val { font-size: 1.1rem; font-weight: 700; }
-.diag-stat .ds-lbl { font-size: 0.65rem; color: var(--gp-muted); text-transform: uppercase; margin-top: 2px; }
+.record { display: flex; align-items: center; gap: 16px; min-height: 64px; }
+.record-btn { width: 60px; height: 60px; padding: 0; flex-shrink: 0; display: grid; place-items: center; border: 3px solid var(--ink); border-radius: 50%; background: none; cursor: pointer; }
+.record-btn span { width: 42px; height: 42px; border-radius: 21px; background: var(--bad); transition: all .25s var(--ease); }
+.record-btn.recording span { width: 22px; height: 22px; border-radius: 5px; }
+.record-btn:disabled { opacity: .5; }
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 20px; margin: 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 
-/* ── Transport timeline (simple indicator) ── */
-.transport-timeline {
-  display: flex; gap: 2px; height: 24px; margin-top: 12px; border-radius: 4px; overflow: hidden;
-}
-.transport-timeline .tl-seg {
-  flex: 1; min-width: 3px;
-  transition: background 0.3s;
-}
-.tl-seg.usb { background: var(--gp-green); }
-.tl-seg.cohn { background: var(--gp-cyan); }
-.tl-seg.wifi { background: var(--gp-yellow); }
-.tl-seg.none { background: var(--gp-border); }
+/* ── Rows: text on the left, one control column on the right ── */
+.rows { display: grid; }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) 200px; align-items: center; gap: 20px; min-height: 64px; padding: 10px 0; border-top: 1px solid var(--line); }
+.rows > .row:first-of-type { border-top: 0; }
+.row .btn { width: 100%; }
+.keys { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; }
+.key-row { display: grid; grid-template-columns: minmax(0, 1fr) 118px 38px; align-items: center; gap: 8px; min-height: 54px; }
+.key-row .btn { padding: 6px 8px; }
 
-/* ── Preview modal ── */
-.preview-modal {
-  position: fixed; inset: 0; background: rgba(0,0,0,0.85);
-  display: flex; align-items: center; justify-content: center;
-  z-index: 2000;
-}
-.preview-modal img {
-  max-width: 90%; max-height: 80vh; border-radius: 12px;
-  border: 2px solid var(--gp-border);
-}
-.preview-close {
-  position: absolute; top: 20px; right: 28px;
-  background: none; border: none; color: #fff; font-size: 2rem; cursor: pointer;
-}
-
-/* ── Wizard modal ── */
-.wizard-backdrop {
-  position: fixed; inset: 0; background: rgba(0,0,0,0.7);
-  display: flex; align-items: center; justify-content: center;
-  z-index: 1000;
-}
-.wizard-modal {
-  background: var(--gp-card);
-  border: 1px solid var(--gp-border);
-  border-radius: 16px;
-  padding: 28px; width: 90%; max-width: 520px;
-  max-height: 85vh; overflow-y: auto;
-}
-.wizard-modal h3 { margin-top: 0; font-size: 1.15rem; }
-.wizard-progress { display: flex; gap: 6px; margin-bottom: 20px; }
-.wizard-progress .step {
-  flex: 1; height: 4px; border-radius: 2px; background: var(--gp-border);
-  transition: background 0.3s ease;
-}
-.wizard-progress .step.done { background: var(--gp-green); }
-.wizard-progress .step.active { background: var(--gp-yellow); }
-.wizard-progress .step.error { background: var(--gp-red); }
-.wizard-step-labels { display: flex; gap: 6px; margin-bottom: 16px; }
-.wizard-step-labels .step-label {
-  flex: 1; text-align: center; font-size: 0.62rem;
-  color: var(--gp-muted); text-transform: uppercase; letter-spacing: 0.04em;
-}
-.wizard-step-labels .step-label.active { color: var(--gp-yellow); font-weight: 600; }
-.wizard-step-labels .step-label.done { color: var(--gp-green); }
-.wizard-camera-list { list-style: none; padding: 0; margin: 12px 0; }
-.wizard-camera-list li {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 14px; margin-bottom: 6px;
-  background: var(--gp-surface); border: 1px solid var(--gp-border);
-  border-radius: 8px; cursor: pointer; transition: border-color 0.2s;
-}
-.wizard-camera-list li:hover { border-color: var(--gp-yellow); }
-.wizard-camera-list li.selected { border-color: var(--gp-green); background: #0f1a12; }
-.wizard-camera-list li .cam-name { font-weight: 600; }
-.wizard-camera-list li .cam-rssi { font-size: 0.75rem; color: var(--gp-muted); }
-.wizard-camera-list li .cam-rssi-bar {
-  display: inline-block; width: 40px; height: 10px;
-  background: var(--gp-border); border-radius: 3px; overflow: hidden;
-  vertical-align: middle; margin-left: 6px;
-}
-.wizard-camera-list li .cam-rssi-fill {
-  height: 100%; border-radius: 3px; transition: width 0.3s;
-}
-.wizard-provision-progress {
-  width: 100%; height: 6px; background: var(--gp-border);
-  border-radius: 3px; overflow: hidden; margin: 14px 0;
-}
-.wizard-provision-progress .fill {
-  height: 100%; background: var(--gp-yellow);
-  border-radius: 3px; transition: width 0.4s ease;
-}
-.wizard-provision-progress .fill.complete { background: var(--gp-green); }
-.wizard-provision-progress .fill.error { background: var(--gp-red); }
-.wizard-status-msg { font-size: 0.82rem; color: var(--gp-muted); padding: 6px 0; min-height: 1.5em; }
-.wizard-error {
-  background: rgba(239,68,68,0.08); border: 1px solid var(--gp-red);
-  border-radius: 8px; padding: 12px 16px; margin: 10px 0;
-  color: #fca5a5; font-size: 0.82rem;
-}
-.wizard-success {
-  background: rgba(34,197,94,0.08); border: 1px solid var(--gp-green);
-  border-radius: 8px; padding: 12px 16px; margin: 10px 0;
-  color: #86efac; font-size: 0.82rem;
-}
-.wizard-success .detail { color: var(--gp-muted); font-size: 0.78rem; margin-top: 4px; }
-@keyframes wizard-spin { to { transform: rotate(360deg); } }
-.wizard-spinner {
-  display: inline-block; width: 16px; height: 16px;
-  border: 2px solid var(--gp-border); border-top-color: var(--gp-yellow);
-  border-radius: 50%; animation: wizard-spin 0.8s linear infinite;
-  vertical-align: middle; margin-right: 6px;
-}
-
-/* ── Tooltips ── */
-.tip {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.tip-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
-  background: var(--gp-border-hi);
-  color: var(--gp-muted);
-  font-size: 0.6rem;
-  font-weight: 700;
-  font-style: normal;
-  cursor: help;
-  flex-shrink: 0;
-  transition: background 0.15s, color 0.15s;
-  user-select: none;
-}
-.tip-icon:hover { background: var(--gp-accent); color: #fff; }
+/* ── Help bubbles ── */
+.tip { position: relative; display: inline-flex; align-items: center; gap: 8px; }
+.tip-icon { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--control-hi); color: var(--ink); font: 600 12px/1 var(--din); cursor: help; }
+.tip-icon:hover { background: var(--ink); color: #1b1b1b; }
 .tip-text {
-  visibility: hidden;
-  opacity: 0;
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
-  background: #1e2330;
-  border: 1px solid var(--gp-border-hi);
-  color: var(--gp-text);
-  font-size: 0.78rem;
-  font-weight: 400;
-  line-height: 1.4;
-  padding: 8px 12px;
-  border-radius: 8px;
-  width: 240px;
-  text-align: left;
-  text-transform: none;
-  letter-spacing: normal;
-  pointer-events: none;
-  z-index: 500;
-  box-shadow: 0 4px 20px rgba(0,0,0,0.5);
-  transition: opacity 0.15s, visibility 0.15s;
+  visibility: hidden; opacity: 0; position: absolute; z-index: 50; left: 0; bottom: calc(100% + 10px); width: min(280px, 70vw); padding: 10px 14px;
+  border-radius: var(--radius-in); background: var(--ink); color: #1b1b1b; font: 400 14px/1.45 var(--text); pointer-events: none;
+  transition: opacity .15s, visibility .15s;
 }
-.tip-text::after {
-  content: '';
-  position: absolute;
-  top: 100%;
-  left: 50%;
-  transform: translateX(-50%);
-  border: 6px solid transparent;
-  border-top-color: var(--gp-border-hi);
-}
-.tip:hover .tip-text,
-.tip:focus-within .tip-text { visibility: visible; opacity: 1; }
-/* Flip tooltip left when near right edge */
-.tip.tip-left .tip-text { left: auto; right: 0; transform: none; }
-.tip.tip-left .tip-text::after { left: auto; right: 12px; transform: none; }
+.tip-text::after { content: ''; position: absolute; top: 100%; left: 18px; border: 7px solid transparent; border-top-color: var(--ink); }
+.tip:hover .tip-text, .tip:focus-within .tip-text { visibility: visible; opacity: 1; }
+.tip.tip-left .tip-text { left: auto; right: 0; }
+.tip.tip-left .tip-text::after { left: auto; right: 6px; }
 
-.record-btn {
-  width: 64px; height: 64px; padding: 0; margin: 0; border-radius: 50%; flex-shrink: 0;
-  border: 3px solid var(--gp-red); background: transparent;
-  display: flex; align-items: center; justify-content: center;
-}
-.record-btn span { width: 40px; height: 40px; border-radius: 50%; background: var(--gp-red); }
-.record-btn.recording { box-shadow: 0 0 12px var(--gp-red); }
-.record-btn.recording span { width: 24px; height: 24px; border-radius: 4px; }
+/* ── Media ── */
+.media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: var(--gap); }
+.media-tile { position: relative; display: grid; align-content: start; gap: 2px; padding: 0 0 12px; border: 0; overflow: hidden; text-align: left; color: var(--ink); background: var(--panel); border-radius: var(--radius); cursor: pointer; transition: background .15s, transform .2s var(--ease); }
+.media-tile:hover { background: var(--control); transform: translateY(-2px); }
+.media-tile img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; margin-bottom: 8px; background: var(--well); }
+.media-tile > span { padding: 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.media-tile .media-kind { position: absolute; top: 8px; left: 8px; padding: 2px 9px; border-radius: 7px; background: rgba(0, 0, 0, .72); font-size: 13px; }
 
-/* Overview: live picture and the controls beside it */
-.control-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; align-items: start; margin-bottom: 16px; }
-.control-grid .card { margin: 0; }
-#controls { scroll-margin-top: calc(48vh + 70px); } /* Below the pinned picture */
-.notice { margin: 0; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--gp-yellow); font-size: 0.85rem; line-height: 1.5; }
-.media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
-.media-tile { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 0 0 10px; overflow: hidden; text-align: left; font: inherit; color: var(--gp-text); background: var(--gp-surface); border: 1px solid var(--gp-border); border-radius: 10px; cursor: pointer; }
-.media-tile:hover, .media-tile:focus-visible { border-color: var(--gp-accent); }
-.media-tile img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; margin-bottom: 6px; }
-.media-tile > span { padding: 0 10px; font-size: 0.75rem; }
-.media-tile .media-name { font-size: 0.82rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.media-tile .media-kind { position: absolute; top: 8px; left: 8px; padding: 2px 8px; border-radius: 6px; background: rgba(0,0,0,0.7); color: #fff; }
-.media-view { display: flex; flex-direction: column; gap: 12px; align-items: center; max-width: 92vw; }
-.media-view img, .media-view video { max-width: 92vw; max-height: 74vh; border-radius: 10px; background: #000; }
-.media-view p { margin: 0; text-align: center; }
-.live-view {
-  position: relative; background: #000; border-radius: 12px; overflow: hidden;
-  border: 1px solid var(--gp-border); aspect-ratio: 16 / 9;
-  display: flex; align-items: center; justify-content: center;
-  width: min(100%, 86vh); margin: 0 auto; /* Leaves room for the controls below */
-}
-.live-stage { position: sticky; top: 0; z-index: 20; padding: 8px 0; background: var(--gp-bg); }
-.live-view img { width: 100%; height: 100%; object-fit: contain; display: block; }
-.live-badge {
-  position: absolute; top: 12px; left: 12px; padding: 3px 10px; border-radius: 6px;
-  background: rgba(0,0,0,0.65); font-size: 0.75rem; font-weight: 700;
-}
-.steps { margin: 0; padding-left: 20px; line-height: 1.7; font-size: 0.92rem; }
-.actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.muted { color: var(--gp-muted); font-size: 0.85rem; }
-.test-step { display: flex; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--gp-border); font-size: 0.9rem; }
-.test-step:last-child { border-bottom: none; }
-.test-mark { width: 62px; flex-shrink: 0; font-weight: 700; font-size: 0.8rem; padding-top: 1px; }
-.test-mark.pass { color: var(--gp-green); }
-.test-mark.fail { color: var(--gp-red); }
-.test-mark.skipped, .test-mark.wait { color: var(--gp-muted); }
-.test-mark.run { color: var(--gp-accent); }
-.choice { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 6px 0 18px; }
-.choice label { display: inline-flex; align-items: center; gap: 7px; font-size: 0.9rem; cursor: pointer; margin: 0; }
-.choice input { margin: 0; border-color: var(--gp-muted); }
-.choice input:checked { background-color: var(--gp-accent); border-color: var(--gp-accent); }
-textarea.box, input.box, select.box {
-  width: 100%; padding: 10px 12px; border-radius: 8px; font-size: 0.9rem; margin: 0;
-  background: var(--gp-surface); border: 1px solid var(--gp-border); color: var(--gp-text); height: auto;
-}
-.report-text {
-  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow-y: auto; margin: 0;
-  background: var(--gp-surface); border: 1px solid var(--gp-border); border-radius: 8px;
-  padding: 14px; font-size: 0.8rem; line-height: 1.5; color: var(--gp-text);
-}
-:focus-visible { outline: 2px solid var(--gp-accent); outline-offset: 2px; }
+/* ── Windows on top of the page ── */
+.overlay { position: fixed; inset: 0; z-index: 2000; display: grid; place-items: center; padding: 20px; overflow-y: auto; background: rgba(12, 12, 12, .88); animation: fade .18s; }
+@keyframes fade { from { opacity: 0; } }
+.dialog { width: min(100%, 560px); max-height: calc(100vh - 40px); overflow-y: auto; display: grid; gap: 18px; padding: 24px; background: var(--panel); border-radius: var(--radius); animation: page-in .25s var(--ease); }
+.dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.stack { display: grid; gap: 14px; }
+.close { width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: var(--control); font-size: 22px; line-height: 1; cursor: pointer; }
+.close:hover { background: var(--control-hi); }
+.overlay > .close { position: fixed; top: 16px; right: 20px; z-index: 1; }
+.viewer { display: grid; gap: 14px; justify-items: center; width: min(100%, 1100px); }
+.viewer > img, .viewer > video { max-width: 100%; max-height: 72vh; border-radius: var(--radius); background: #000; }
+.viewer p { text-align: center; }
+.viewer-bar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; width: min(100%, 620px); }
 
-.form-group select, select.box {
-  appearance: none; padding-right: 34px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2398a1b0' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat; background-position: right 10px center; background-size: 16px;
-}
+.wizard-progress { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.wizard-progress span { padding-top: 8px; border-top: 4px solid var(--control); color: var(--muted); font-size: 14px; text-align: center; transition: border-color .3s, color .3s; }
+.wizard-progress .done { border-color: var(--live); }
+.wizard-progress .active { border-color: var(--ink); color: var(--ink); }
+.wizard-progress .error { border-color: var(--bad); }
+.pick { display: grid; grid-template-columns: 1fr auto; align-items: center; width: 100%; padding: 12px 16px; border: 0; border-radius: var(--radius-in); background: var(--control); text-align: left; cursor: pointer; }
+.pick:hover { background: var(--control-hi); }
+.pick[aria-pressed="true"] { background: var(--ink); color: #1b1b1b; }
+.pick[aria-pressed="true"] .muted { color: #4a4a4a; }
+.spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }
+.error-note { padding: 12px 16px; border-left: 3px solid var(--bad); background: var(--well); border-radius: 0 var(--radius-in) var(--radius-in) 0; }
 
-/* Responsive */
-@media (max-width: 768px) {
-  .sidebar { width: 60px; }
-  .sidebar-brand span:not(.brand-dot) { display: none; }
-  .sidebar-nav a span:last-child { display: none; }
-  .sidebar-footer > *:not(.cam-indicator), .sidebar-footer .cam-indicator span:last-child { display: none; }
-  .sidebar-footer { font-size: 0; }
-  .page-header { flex-wrap: wrap; gap: 10px; }
-  .hero-status { flex-wrap: wrap; }
-  .main-area { margin-left: 60px; padding: 16px; }
-  .stat-grid { grid-template-columns: 1fr 1fr; }
-  .form-row { grid-template-columns: 1fr; }
-  .diag-stats { grid-template-columns: 1fr 1fr; }
-}
+/* ── Diagnostics ── */
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.stat { padding: 12px 14px; background: var(--well); border-radius: var(--radius-in); min-width: 0; }
+.stat span { display: block; color: var(--muted); font-size: 14px; }
+.stat b { display: block; font: 600 17px/1.4 var(--din); overflow-wrap: anywhere; }
+.charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.chart-wrap { position: relative; height: 150px; overflow: hidden; background: var(--well); border-radius: var(--radius-in); }
+.chart-wrap canvas { position: absolute; inset: 0; }
+.fold { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 44px; margin: -10px 0; padding: 0; border: 0; background: none; cursor: pointer; font: 600 17px/1.4 var(--din); }
+.fold svg { width: 20px; transition: transform .25s var(--ease); }
+.fold[aria-expanded="true"] svg { transform: rotate(180deg); }
+pre { margin: 0; padding: 14px; max-height: 340px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--well); border-radius: var(--radius-in); font: 13px/1.5 Consolas, 'SF Mono', Menlo, monospace; }
 
-/* ── Toast notifications ── */
-.toast-container {
-  position: fixed; bottom: 24px; right: 24px;
-  z-index: 3000; display: flex; flex-direction: column; gap: 8px;
-  align-items: flex-end; pointer-events: none;
-}
-.toast {
-  background: var(--gp-card); border: 1px solid var(--gp-border-hi);
-  border-radius: 10px; padding: 10px 16px;
-  font-size: 0.82rem; color: var(--gp-text);
-  box-shadow: 0 4px 24px rgba(0,0,0,0.5);
-  display: flex; align-items: center; gap: 8px;
-  max-width: 280px; animation: toast-in 0.2s ease;
-}
-.toast.success { border-left: 3px solid var(--gp-green); }
-.toast.error   { border-left: 3px solid var(--gp-red); }
-.toast.info    { border-left: 3px solid var(--gp-accent); }
-@keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+/* ── Guided test ── */
+.test-step { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.test-step:first-of-type { border-top: 0; }
+.test-mark.pass { color: var(--live); }
+.test-mark.fail { color: var(--bad); }
+.test-mark.skipped, .test-mark.wait { color: var(--muted); }
+.choice { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.choice label { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; padding: 8px 14px; border-radius: var(--radius-in); background: var(--control); color: var(--ink); font-size: 15px; cursor: pointer; }
+.choice label:hover { background: var(--control-hi); }
 
-/* ── Keyboard shortcut overlay ── */
-@keyframes kbd-fade-in {
-  from { opacity: 0; transform: scale(0.96) translateY(-8px); }
-  to   { opacity: 1; transform: scale(1)    translateY(0);     }
-}
-.kbd-overlay {
-  position: fixed; inset: 0; background: rgba(0,0,0,0.72);
-  display: flex; align-items: center; justify-content: center; z-index: 4000;
-  backdrop-filter: blur(2px);
-}
-.kbd-panel {
-  background: var(--gp-card); border: 1px solid var(--gp-border-hi);
-  border-radius: 16px; padding: 26px 30px; max-width: 460px; width: 90%;
-  box-shadow: 0 24px 64px rgba(0,0,0,0.6);
-  animation: kbd-fade-in 0.18s ease;
-}
-.kbd-panel h3 {
-  margin: 0 0 6px; font-size: 1.05rem;
-  display: flex; align-items: center; gap: 8px;
-}
-.kbd-section-label {
-  font-size: 0.65rem; font-weight: 700; text-transform: uppercase;
-  letter-spacing: 0.08em; color: var(--gp-accent); margin: 16px 0 6px;
-  padding-bottom: 4px; border-bottom: 1px solid var(--gp-border);
-}
-.kbd-section-label:first-of-type { margin-top: 4px; }
-.kbd-row {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 7px 0; border-bottom: 1px solid rgba(37,42,51,0.6); font-size: 0.83rem;
-}
-.kbd-row:last-of-type { border-bottom: none; }
-.kbd-row .k-desc { color: var(--gp-text); }
-.kbd-row .k-hint { font-size: 0.71rem; color: var(--gp-muted); margin-top: 1px; }
-.kbd-keys { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-kbd {
-  display: inline-block; background: var(--gp-surface);
-  border: 1px solid var(--gp-border-hi); border-bottom-width: 2px; border-radius: 5px;
-  padding: 2px 9px; font-size: 0.77rem; font-family: monospace;
-  color: var(--gp-text); letter-spacing: 0.02em;
-}
-kbd.wide { padding: 2px 14px; }
-.kbd-panel-footer {
-  margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--gp-border);
-  display: flex; align-items: center; justify-content: space-between;
-  font-size: 0.72rem; color: var(--gp-muted);
-}
-/* Floating help button (page headers) */
-.help-btn {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 28px; height: 28px; border-radius: 50%;
-  background: var(--gp-surface); border: 1px solid var(--gp-border);
-  color: var(--gp-muted); font-size: 0.78rem; font-weight: 700;
-  cursor: pointer; transition: background 0.15s, color 0.15s, border-color 0.15s;
-  text-decoration: none; flex-shrink: 0;
-  font-style: normal;
-}
-.help-btn:hover { background: var(--gp-accent); color: #fff; border-color: var(--gp-accent); }
-/* ── SSE connection status indicator (sidebar footer) ── */
-.sse-indicator {
-  display: flex; align-items: center; gap: 5px;
-  font-size: 0.68rem; color: var(--gp-muted); margin-top: 5px;
-}
-.sse-dot {
-  width: 6px; height: 6px; border-radius: 50%;
-  flex-shrink: 0; transition: background 0.4s;
-}
-.sse-dot.connected    { background: var(--gp-green); }
-.sse-dot.reconnecting { background: var(--gp-yellow); animation: sse-pulse 1.2s ease-in-out infinite; }
-.sse-dot.connecting   { background: var(--gp-yellow); animation: sse-pulse 1.2s ease-in-out infinite; }
-.sse-dot.disconnected { background: var(--gp-muted); }
-@keyframes sse-pulse {
-  0%, 100% { opacity: 1; }
-  50%       { opacity: 0.35; }
-}
+/* ── Messages ── */
+.toasts { position: fixed; z-index: 3000; left: 0; right: 0; bottom: 24px; display: grid; justify-items: center; gap: 8px; padding: 0 20px; pointer-events: none; }
+.toast { display: flex; gap: 10px; max-width: 480px; padding: 11px 18px; border-radius: var(--radius-in); background: var(--ink); color: #1b1b1b; animation: page-in .25s var(--ease); }
+.toast.error { background: var(--bad); }
 
-.kbd-footer-hint {
-  font-size: 0.65rem; color: var(--gp-muted); cursor: pointer;
-  display: flex; align-items: center; gap: 4px; margin-top: 6px;
-  opacity: 0.7; transition: opacity 0.15s;
-}
-.kbd-footer-hint:hover { opacity: 1; }
+kbd { min-width: 34px; padding: 3px 10px; border-radius: 6px; background: var(--control); font: 600 14px/1.5 var(--din); text-align: center; }
 
-/* ── Camera connection status indicator (sidebar footer) ── */
-.cam-indicator {
-  display: flex; align-items: center; gap: 5px;
-  font-size: 0.68rem; color: var(--gp-muted); margin-top: 4px;
-}
-.cam-dot {
-  width: 7px; height: 7px; border-radius: 50%;
-  flex-shrink: 0; transition: background 0.4s, box-shadow 0.4s;
-  background: var(--gp-muted);
-}
-.cam-dot.cam-live         { background: var(--gp-green); box-shadow: 0 0 5px var(--gp-green); animation: cam-live-pulse 2.5s ease-in-out infinite; }
-.cam-dot.cam-reconnecting { background: var(--gp-yellow); animation: sse-pulse 1s ease-in-out infinite; }
-.cam-dot.cam-error        { background: var(--gp-red); box-shadow: 0 0 4px var(--gp-red); }
-.cam-dot.cam-idle         { background: var(--gp-muted); }
-@keyframes cam-live-pulse {
-  0%, 100% { box-shadow: 0 0 3px var(--gp-green); }
-  50%       { box-shadow: 0 0 8px var(--gp-green); }
-}
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .24s; }
 
-/* ── Dynamic sidebar brand dot (camera state) ── */
-.sidebar-brand .brand-dot                  { transition: background 0.4s, box-shadow 0.4s; }
-.sidebar-brand .brand-dot.cam-live         { background: var(--gp-green); box-shadow: 0 0 7px var(--gp-green); }
-.sidebar-brand .brand-dot.cam-reconnecting { background: var(--gp-yellow); animation: sse-pulse 1.2s ease-in-out infinite; }
-.sidebar-brand .brand-dot.cam-error        { background: var(--gp-red); box-shadow: 0 0 5px var(--gp-red); }
-.sidebar-brand .brand-dot.cam-idle         { background: var(--gp-muted); }
+/* Room for the navigation runs out: it moves to the bottom, as on a phone */
+@media (max-width: 1060px) {
+  .topbar { grid-template-columns: 1fr auto; }
+  .nav { position: fixed; z-index: 100; left: 0; right: 0; bottom: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0; padding-bottom: env(safe-area-inset-bottom); background: var(--bg); border-top: 1px solid var(--line); }
+  .nav button { display: grid; justify-items: center; align-content: center; gap: 3px; padding: 0 2px; font-size: 13px; }
+  .nav button::after { top: -1px; bottom: auto; left: 20%; right: 20%; }
+  .nav svg { display: block; }
+  .nav .long { display: none; }
+  .nav .short { display: block; }
+  main { padding-bottom: calc(var(--bar) + 32px); }
+  .toasts { bottom: calc(var(--bar) + 16px); }
+}
+@media (max-width: 700px) {
+  main { width: calc(100% - 32px); }
+  .topbar { padding: 0 16px; }
+  .view-switch { width: 172px; }
+  .grid-2, .keys, .charts { grid-template-columns: minmax(0, 1fr); }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .media-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .choice { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .viewer-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .actions.equal { grid-auto-flow: row; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .actions.equal .btn { grid-column: span 2; padding: 8px 6px; }
+  body.advanced .actions.equal .btn { grid-column: span 3; }
+  .row { grid-template-columns: minmax(0, 1fr) 136px; gap: 14px; }
+  .row .btn { padding: 8px; }
+  .status { flex-wrap: wrap; }
+  .status-side { display: none; }
+  .status > .btn { width: 100%; }
+  .start { padding: 20px 16px; }
+  .start .equal { grid-auto-flow: row; }
+  .card { padding: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+  ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+}
 </style>
 </head>
 
-<body x-data="dashboard()">
+<body x-data="dashboard()" :class="{ advanced: advanced }" x-cloak>
 
-<!-- ═══════════════════════════════════════════
-     SIDEBAR NAVIGATION
-     ═══════════════════════════════════════════ -->
-<aside class="sidebar">
-  <div class="sidebar-brand">
-    <span class="brand-dot" :class="_camDotClass()" :title="camState.connected ? 'Camera connected' : 'Camera not connected'"></span>
-    <span>GoMaxWebcam</span>
+<header class="topbar">
+  <div class="brand">
+    <span class="lens" :class="_camDotClass()" :title="camState.connected ? 'Camera connected' : 'Camera not connected'"></span>
+    GoMaxWebcam
   </div>
-  <nav class="sidebar-nav">
-    <a href="#" :class="{ active: page === 'home' }" @click.prevent="page = 'home'">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-4 0a1 1 0 01-1-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 01-1 1"/></svg>
+  <nav class="nav" aria-label="Pages">
+    <button @click="page = 'home'" :aria-current="page === 'home' && 'page'">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="13" height="12" rx="2"/><path d="m15 11 7-4v10l-7-4"/></svg>
       <span>Overview</span>
-    </a>
-    <a href="#" :class="{ active: page === 'media' }" @click.prevent="openMedia();">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="20" rx="2"/><circle cx="8" cy="14" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+    </button>
+    <button @click="openMedia()" :aria-current="page === 'media' && 'page'">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m3 17 5-5 4 4 3-3 6 6"/></svg>
       <span>Media</span>
-    </a>
-    <a href="#" :class="{ active: page === 'setup' }" @click.prevent="page = 'setup'">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 16.1A5 5 0 015.9 20M2 12.05A9 9 0 019.95 20M2 8V6a2 2 0 012-2h16a2 2 0 012 2v12a2 2 0 01-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg>
-      <span>Wi&#8209;Fi and Bluetooth</span>
-    </a>
-    <a href="#" :class="{ active: page === 'settings' }" @click.prevent="page = 'settings'">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><circle cx="12" cy="12" r="3"/></svg>
+    </button>
+    <button @click="page = 'setup'" :aria-current="page === 'setup' && 'page'">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 9a15 15 0 0 1 20 0M5.5 13a10 10 0 0 1 13 0M9 16.5a5 5 0 0 1 6 0"/><circle cx="12" cy="20" r=".6"/></svg>
+      <span class="long">Wi&#8209;Fi and Bluetooth</span><span class="short">Wireless</span>
+    </button>
+    <button @click="page = 'settings'" :aria-current="page === 'settings' && 'page'">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg>
       <span>Settings</span>
-    </a>
-    <a href="#" :class="{ active: page === 'diagnostics' }" @click.prevent="page = 'diagnostics'">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
-      <span>Advanced</span>
-    </a>
-    <a href="#" :class="{ active: page === 'test' }" @click.prevent="openTest()">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg>
-      <span>Help test</span>
-    </a>
+    </button>
+    <button class="adv" @click="page = 'diagnostics'" :aria-current="page === 'diagnostics' && 'page'">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
+      <span>Diagnostics</span>
+    </button>
   </nav>
-  <div class="sidebar-footer">
-    <span>v__APP_VERSION__ &middot; <span x-text="uptime">0s</span></span>
-    <div class="cam-indicator" :title="camState.connected ? 'Connected to ' + (cameraInfo.model_name || 'GoPro') : 'Camera not reachable'">
-      <span class="cam-dot" :class="_camDotClass()"></span>
-      <span x-text="camState.connected ? (cameraInfo.model_name || 'GoPro') : 'No Camera'"></span>
-    </div>
-    <div class="sse-indicator" x-show="camState.connected" :title="'Battery: ' + camState.battery + '%'">
-      <span style="font-size:0.7rem;">&#x1F50B;</span>
-      <span x-text="camState.battery >= 0 ? camState.battery + '%' : '--'"></span>
-    </div>
-    <div class="kbd-footer-hint" @click="showShortcuts = true" title="Keyboard shortcuts">
-      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M10 13h4"/></svg>
-      <span>? keyboard shortcuts</span>
-    </div>
+  <div class="seg view-switch" role="group" aria-label="How much to show">
+    <button @click="setView(false)" :aria-pressed="!advanced" title="The picture and what you need in a call">Basic</button>
+    <button @click="setView(true)" :aria-pressed="advanced" title="Everything the camera and the app can do">Advanced</button>
   </div>
-</aside>
+</header>
 
-<!-- ═══════════════════════════════════════════
-     MAIN CONTENT AREA
-     ═══════════════════════════════════════════ -->
-<div class="main-area">
+<main>
 
-  <!-- ══════════════ HOME / OVERVIEW PAGE ══════════════ -->
+  <!-- ══════════════ OVERVIEW PAGE ══════════════ -->
   <div class="page" :class="{ active: page === 'home' }">
-    <div class="page-header">
-      <h2>Overview</h2>
-      <button class="help-btn" title="Keyboard shortcuts (?)" @click="showShortcuts = true">?</button>
-    </div>
 
     <!-- What is happening, and the one thing to do about it -->
-    <div class="card" role="status" :style="'border-color:' + (status.state==='streaming' ? 'var(--gp-green)' : status.state==='error' ? 'var(--gp-red)' : 'var(--gp-border)')">
-      <div class="hero-status" style="margin:0;padding:4px 0;">
-        <span class="big-dot" :class="status.state"></span>
-        <div style="flex:1;min-width:200px;">
-          <div class="hero-label" x-text="status.state_label"></div>
-          <div class="muted" style="font-size:0.92rem;margin-top:4px;" x-text="status.hint"></div>
+    <div class="status" role="status">
+      <span class="lamp" :class="status.state"></span>
+      <div class="status-text">
+        <h1 x-text="status.state_label"></h1>
+        <p class="muted" x-text="status.hint"></p>
+      </div>
+      <button class="btn primary" x-show="status.output_available === false && driver.can_install" @click="installDriver()" :disabled="driver.busy"
+              x-text="driver.busy ? 'Waiting for Windows…' : 'Install virtual camera'"></button>
+      <a class="btn primary" x-show="status.output_available === false && !driver.can_install" target="_blank" rel="noreferrer"
+         href="https://github.com/plactix/GoMaxWebcam/blob/v__APP_VERSION__/docs/INSTALL.md">How to install it</a>
+      <button class="btn primary" x-show="status.state === 'error' && sseConnected && !status.off" @click="reconnect()">Try again now</button>
+      <div class="status-side nums" x-show="camState.connected && status.output_available !== false">
+        <div x-text="cameraInfo.model_name || 'GoPro'"></div>
+        <div class="muted" x-text="transportLabel(status.transport) + (status.battery !== null ? ' · ' + status.battery + '% battery' : '')"></div>
+      </div>
+    </div>
+
+    <!-- The picture. Stays in view while scrolling through the controls. -->
+    <div class="live-stage">
+      <div class="live-view" :class="{ empty: !status.transport }">
+        <img x-ref="liveImg" x-show="status.transport && liveReady" alt="The picture other apps receive from your GoPro">
+        <span class="muted" x-show="status.transport && !liveReady">Waiting for the first picture…</span>
+        <span class="live-badge" x-show="status.transport && liveReady">
+          <span class="lamp" :class="status.hidden || status.paused ? '' : status.state"></span>
+          <span x-text="status.hidden ? 'Hidden' : status.paused ? 'Paused' : status.state === 'streaming' ? 'Live' : 'Last picture'"></span>
+        </span>
+
+        <div class="start" x-show="status.off">
+          <p>You can still look at the camera's photos and videos.</p>
+          <div class="equal">
+            <button class="btn primary" @click="setRunning(true)" :disabled="busy">Turn webcam on</button>
+            <button class="btn" @click="openMedia()">See photos and videos</button>
+          </div>
         </div>
-        <button class="btn primary" x-show="status.output_available === false && driver.can_install" @click="installDriver()" :disabled="driver.busy"
-                x-text="driver.busy ? 'Waiting for Windows…' : 'Install virtual camera'"></button>
-        <a x-show="status.output_available === false && !driver.can_install" target="_blank" rel="noreferrer"
-           href="https://github.com/plactix/GoMaxWebcam/blob/v__APP_VERSION__/docs/INSTALL.md">How to install it</a>
-        <button class="btn primary" x-show="status.off" @click="setRunning(true)" :disabled="busy">Turn webcam on</button>
-        <button class="btn primary" x-show="status.paused && !status.off" @click="togglePause()">Resume</button>
-        <button class="btn primary" x-show="status.hidden && !status.off" @click="toggleVisibility()">Show picture</button>
-        <button class="btn" x-show="status.state === 'error' && sseConnected && !status.off" @click="reconnect()">Try again now</button>
+
+        <div class="start" x-show="!status.transport && !status.off && sseConnected">
+          <h2>Connect your GoPro</h2>
+          <ol>
+            <li>Turn it on.</li>
+            <li>Plug it into this PC with a USB cable that carries data. Some cables only charge.</li>
+            <li>Nothing happens? On the camera, open Preferences &gt; Connections &gt; USB Connection and choose <strong>GoPro Connect</strong>.</li>
+          </ol>
+          <div class="equal">
+            <button class="btn primary" @click="refreshUsb()" :disabled="usbSearching" x-text="usbSearching ? 'Searching USB…' : 'Refresh USB'"></button>
+            <button class="btn" @click="page = 'setup'">Connect without a cable</button>
+          </div>
+          <p class="muted" x-text="usbMessage || 'The picture appears here by itself once the camera is found.'" role="status"></p>
+        </div>
       </div>
     </div>
 
-    <!-- Nothing connected yet -->
-    <div class="card" x-show="!status.transport && !status.off && sseConnected">
-      <div class="card-title">Get started</div>
-      <ol class="steps">
-        <li>Turn your GoPro on.</li>
-        <li>Connect it to this PC with a USB cable that carries data. Some cables only charge.</li>
-        <li>If nothing happens, open the camera's Preferences &gt; Connections &gt; USB Connection and choose <strong>GoPro Connect</strong>.</li>
-      </ol>
-      <p class="muted" style="margin:14px 0 12px;">This page changes by itself once the camera is found.</p>
-      <button class="btn" @click="refreshUsb()" :disabled="usbSearching" x-text="usbSearching ? 'Searching USB…' : 'Refresh USB'"></button>
-      <p x-show="usbMessage" x-text="usbMessage" role="status" style="margin:12px 0 0;"></p>
-    </div>
-
-    <!-- Stays in view while scrolling through the controls -->
-    <div class="live-stage" x-show="status.transport">
-      <div class="live-view">
-        <img x-ref="liveImg" x-show="liveReady" alt="The picture other apps receive from your GoPro">
-        <span class="muted" x-show="!liveReady">Waiting for the first picture…</span>
-        <span class="live-badge" x-show="liveReady" x-text="status.hidden ? 'Hidden' : status.paused ? 'Paused' : status.state === 'streaming' ? 'Live' : 'Last picture'"></span>
-      </div>
-    </div>
-    <div class="actions" style="margin:4px 0 16px;justify-content:center;" x-show="status.transport">
-      <button class="btn" @click="togglePause()" x-text="status.paused ? 'Resume' : 'Pause'" title="Other apps keep a still picture"></button>
-      <button class="btn" @click="toggleVisibility()" x-text="status.hidden ? 'Show picture' : 'Hide picture'" title="Other apps see black"></button>
-      <button class="btn" @click="reconnect()" title="Start the connection again">Reconnect</button>
-      <button class="btn" @click="setRunning(false)" :disabled="busy" title="Stops the camera's webcam mode so it can cool down and charge">Turn webcam off</button>
+    <div class="equal actions">
+      <button class="btn" data-off @click="togglePause()" :disabled="!status.transport" :aria-pressed="status.paused" x-text="status.paused ? 'Resume' : 'Pause'" title="Other apps keep a still picture"></button>
+      <button class="btn" data-off @click="toggleVisibility()" :disabled="!status.transport" :aria-pressed="status.hidden" x-text="status.hidden ? 'Show picture' : 'Hide picture'" title="Other apps see black"></button>
+      <button class="btn adv" data-off @click="reconnect()" :disabled="!status.transport" title="Start the connection again">Reconnect</button>
+      <button class="btn" @click="setRunning(status.off)" :disabled="busy" x-text="status.off ? 'Turn webcam on' : 'Turn webcam off'" title="Off ends the camera's webcam mode, so that it can cool down and charge"></button>
     </div>
 
     <!-- Camera controls, next to the picture so changes are seen at once -->
-    <div class="control-grid" id="controls" x-show="status.transport || status.off">
-      <div class="card" x-show="status.transport">
-        <div class="card-title">Webcam picture</div>
-        <div class="form-row">
-          <div class="form-group">
-            <label for="homeRes">Resolution</label>
-            <select id="homeRes" x-model="controls.resolution" @change="setResolution()" :disabled="busy">
-              <template x-for="r in resolutionChoices()" :key="r"><option :value="r" :selected="r === controls.resolution" x-text="resolutionLabel(r)"></option></template>
-            </select>
-          </div>
-          <div class="form-group">
-            <label for="homeFov">Field of view</label>
-            <select id="homeFov" x-model="controls.fov" @change="setFov()" :disabled="busy">
-              <template x-for="f in fovChoices()" :key="f"><option :value="f" :selected="f === controls.fov" x-text="fovLabel(f)"></option></template>
-            </select>
-          </div>
-        </div>
-        <p class="notice" x-show="isHeavy(controls.resolution)" role="status">
-          <strong>Expect a less smooth picture.</strong> This sends several times more video than 1080p, so the delay grows, and
-          the picture stutters if the Wi&#8209;Fi, the USB port or this PC cannot keep up. Most video apps send 1080p or less anyway.
-          Go back to 1080p if it lags.
-        </p>
-        <p class="muted" x-show="supported.resolutions.length && !supported.resolutions.some(isHeavy)" style="margin:0;">
-          These are all the sizes this camera offers as a webcam. Higher ones, such as 4K, it only records to its memory card.
-        </p>
-        <label for="homeZoom" style="display:block;margin-top:14px;">Digital zoom</label>
-        <div style="display:flex;align-items:center;gap:12px;">
-          <span class="muted">1x</span>
-          <input id="homeZoom" type="range" min="0" max="100" x-model="zoomPercent" @change="setZoom()" style="flex:1;">
-          <span class="muted">Max</span>
-        </div>
-        <p class="muted" x-show="zoomError" x-text="zoomError" role="status" style="margin:8px 0 0;"></p>
-      </div>
-
-      <div class="card">
-        <div class="card-title">Recording to the memory card</div>
-        <div style="display:flex;align-items:center;gap:16px;">
-          <button class="record-btn" :class="{ recording: camState.encoding }" @click="toggleRecord()"
-                  :disabled="busy" :aria-label="camState.encoding ? 'Stop recording' : 'Start recording'">
-            <span></span>
-          </button>
-          <div>
-            <div style="font-weight:700;" x-text="camState.encoding ? 'Recording…' : 'Ready'"></div>
-            <div class="muted" x-text="camState.encoding ? ('Duration: ' + formatDuration(camState.videoDuration)) : 'Recording stops the webcam picture'"></div>
-          </div>
-        </div>
-        <div class="form-row" style="margin-top:14px;" x-show="recording.settings.length">
-          <template x-for="setting in recording.settings" :key="setting.id">
-            <div class="form-group">
-              <label :for="'rec' + setting.id" x-text="setting.name"></label>
-              <select :id="'rec' + setting.id" :disabled="busy || recording.busy" @change="setRecording(setting.id, $event.target.value)">
-                <template x-for="o in setting.options" :key="o.id"><option :value="o.id" :selected="o.id === setting.value" x-text="o.name"></option></template>
-              </select>
-            </div>
-          </template>
-        </div>
-        <button class="btn" style="margin-top:14px;" @click="loadRecording()" :disabled="recording.busy"
-                x-text="recording.busy ? 'Asking the camera…' : recording.settings.length ? 'Read again' : 'Show what this camera can record'"></button>
-        <p class="muted" x-show="recording.error" x-text="recording.error" role="status" style="margin:10px 0 0;"></p>
-      </div>
-
-      <div class="card" x-show="presetGroups.length">
-        <div class="card-title">Mode</div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-          <template x-for="group in presetGroups" :key="group.id">
-            <button class="btn" :class="{ primary: group.id === activeGroup }" @click="loadPresetGroup(group.id)" x-text="groupName(group.id)"></button>
-          </template>
-        </div>
-        <template x-for="group in presetGroups" :key="'sub-'+group.id">
-          <div x-show="group.id === activeGroup" style="display:flex;gap:6px;flex-wrap:wrap;">
-            <template x-for="preset in group.presets" :key="preset.id">
-              <button class="btn btn-sm" @click="loadPreset(preset.id)" x-text="preset.title"></button>
+    <div id="controls" x-show="status.transport || status.off">
+      <div class="grid-2" x-show="status.transport">
+        <div role="group" aria-labelledby="sizeLabel">
+          <div class="label" id="sizeLabel">Picture size</div>
+          <div class="tiles">
+            <template x-for="r in resolutionChoices()" :key="r">
+              <button class="tile" :aria-pressed="r === controls.resolution" :disabled="busy" @click="controls.resolution = r; setResolution()">
+                <b x-text="resolutionLabel(r)"></b><span x-text="sizeNote(r)"></span>
+              </button>
             </template>
           </div>
-        </template>
-      </div>
-
-      <div class="card">
-        <div class="card-title">Camera</div>
-        <div class="stat-value" style="margin:0;" x-text="cameraInfo.model_name || 'GoPro'"></div>
-        <div class="muted" style="margin:6px 0 12px;line-height:1.7;">
-          <div x-show="status.battery !== null">Battery <span x-text="status.battery + '%'"></span></div>
-          <div x-show="status.transport">Connection: <span x-text="transportLabel(status.transport)"></span></div>
-          <div x-show="cameraInfo.firmware_version">Firmware <span x-text="cameraInfo.firmware_version"></span></div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-sm" @click="sleepCamera()" title="Turns the camera off">Sleep</button>
-          <button class="btn btn-sm" x-show="wireless.available" @click="wakeCamera()" title="Uses Bluetooth">Wake</button>
-          <button class="btn btn-sm" @click="if(confirm('Restart the camera?')) rebootCamera()">Restart</button>
+        <div role="group" aria-labelledby="fovLabel">
+          <div class="label" id="fovLabel">Field of view</div>
+          <div class="tiles">
+            <template x-for="f in fovChoices()" :key="f">
+              <button class="tile" :aria-pressed="f === controls.fov" :disabled="busy" @click="controls.fov = f; setFov()" :title="fovHint(f)">
+                <svg viewBox="0 0 40 24" aria-hidden="true"><path :d="fovShape(f)" fill="currentColor" fill-opacity=".28" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+                <span x-text="fovLabel(f)"></span>
+              </button>
+            </template>
+          </div>
         </div>
       </div>
-    </div>
+      <p class="notice" x-show="status.transport && isHeavy(controls.resolution)" role="status">
+        <strong>Expect a less smooth picture.</strong> This sends several times more video than 1080p, so the delay grows, and
+        the picture stutters if the Wi&#8209;Fi, the USB port or this PC cannot keep up. Most video apps send 1080p or less anyway.
+        Go back to 1080p if it lags.
+      </p>
+      <p class="muted adv" style="max-width:none" x-show="status.transport && supported.resolutions.length && !supported.resolutions.some(isHeavy)">
+        These are all the sizes this camera offers as a webcam. Larger ones, such as 4K, it only records to its memory card.
+      </p>
 
-    <div class="card">
-      <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;">
-        <div style="flex:1;min-width:220px;">
-          <div style="font-weight:700;">Help test with your GoPro</div>
-          <div class="muted" style="margin-top:4px;">A guided check that takes about 5 minutes. It shows which cameras work, and nothing is sent unless you send it.</div>
-        </div>
-        <button class="btn" @click="openTest()">Start the test</button>
+      <div class="grid-2 adv">
+        <section class="card">
+          <h2>Record to the memory card</h2>
+          <div class="record">
+            <button class="record-btn" :class="{ recording: camState.encoding }" @click="toggleRecord()"
+                    :disabled="busy" :aria-label="camState.encoding ? 'Stop recording' : 'Start recording'"><span></span></button>
+            <div>
+              <div x-text="camState.encoding ? 'Recording' : 'Ready'"></div>
+              <div class="muted nums" x-text="camState.encoding ? formatDuration(camState.videoDuration) : 'Recording stops the webcam picture.'"></div>
+            </div>
+          </div>
+          <div class="grid-2" x-show="recording.settings.length">
+            <template x-for="setting in recording.settings" :key="setting.id">
+              <div>
+                <label :for="'rec' + setting.id" x-text="setting.name"></label>
+                <select :id="'rec' + setting.id" :disabled="busy || recording.busy || !status.off" @change="setRecording(setting.id, $event.target.value)">
+                  <template x-for="o in setting.options" :key="o.id"><option :value="o.id" :selected="o.id === setting.value" x-text="o.name"></option></template>
+                </select>
+              </div>
+            </template>
+          </div>
+          <p class="muted" x-show="recording.settings.length && !status.off">Turn the webcam off to change these.</p>
+          <p class="muted" x-show="recording.error" x-text="recording.error" role="status"></p>
+          <button class="btn wide foot" @click="loadRecording()" :disabled="recording.busy"
+                  x-text="recording.busy ? 'Asking the camera…' : recording.settings.length ? 'Read again' : 'Show recording settings'"></button>
+        </section>
+
+        <section class="card">
+          <h2>Camera</h2>
+          <dl class="facts nums">
+            <dt>Model</dt><dd x-text="cameraInfo.model_name || 'GoPro'"></dd>
+            <dt>Firmware</dt><dd x-text="cameraInfo.firmware_version || '–'"></dd>
+            <dt>Battery</dt><dd x-text="camState.battery >= 0 ? camState.battery + '%' : '–'"></dd>
+            <dt>Space left</dt><dd x-text="camState.remainingSpaceGb || '–'"></dd>
+            <dt>Video time left</dt><dd x-text="formatDuration(camState.remainingVideoTime)"></dd>
+          </dl>
+          <div class="equal foot">
+            <button class="btn" @click="sleepCamera()" title="Turns the camera off">Sleep</button>
+            <button class="btn" x-show="wireless.available" @click="wakeCamera()" title="Uses Bluetooth">Wake</button>
+            <button class="btn" @click="if(confirm('Restart the camera?')) rebootCamera()">Restart</button>
+          </div>
+        </section>
+
+        <section class="card" x-show="status.transport">
+          <h2>Mode</h2>
+          <p class="muted" x-show="!presetGroups.length">The camera has not listed its modes.</p>
+          <div class="seg" x-show="presetGroups.length" role="group" aria-label="Mode">
+            <template x-for="group in presetGroups" :key="group.id">
+              <button :aria-pressed="group.id === activeGroup" :disabled="busy" @click="loadPresetGroup(group.id)" x-text="groupName(group.id)"></button>
+            </template>
+          </div>
+          <template x-for="group in presetGroups" :key="'sub-' + group.id">
+            <div class="tiles foot" x-show="group.id === activeGroup">
+              <template x-for="preset in group.presets" :key="preset.id">
+                <button class="btn" style="padding:8px 6px" :disabled="busy" @click="loadPreset(preset.id)" x-text="preset.title"></button>
+              </template>
+            </div>
+          </template>
+        </section>
+
+        <section class="card" x-show="status.transport">
+          <h2><label for="homeZoom" style="all:unset">Digital zoom</label></h2>
+          <p class="muted" x-text="zoomError || 'Some cameras, such as the HERO13, refuse this while they are a webcam.'" role="status"></p>
+          <div class="foot">
+            <input id="homeZoom" type="range" min="0" max="100" x-model="zoomPercent" @change="setZoom()">
+            <div class="muted" style="display:flex;justify-content:space-between"><span>1x</span><span>Maximum</span></div>
+          </div>
+        </section>
       </div>
     </div>
   </div>
 
   <!-- ══════════════ GUIDED CAMERA TEST ══════════════ -->
-  <div class="page" :class="{ active: page === 'test' }" style="max-width:820px;">
-    <div class="page-header"><h2>Help test with your GoPro</h2></div>
+  <div class="page" :class="{ active: page === 'test' }">
+    <div class="page-head"><h1>Help test with your GoPro</h1></div>
 
     <!-- 1. Intro -->
-    <div x-show="test.view === 'intro'">
+    <div class="stack" x-show="test.view === 'intro'">
       <div class="card">
-        <p style="margin-top:0;">This checks how your GoPro works as a webcam and writes a short report. Failures are just as useful as passes, so please finish even if something does not work.</p>
+        <p>This checks how your GoPro works as a webcam and writes a short report. Failures are just as useful as passes, so please finish even if something does not work.</p>
         <p>It takes about 5 minutes. You will be asked to unplug the camera once. The picture will change while different settings are tried, so do not run it during a call.</p>
-        <div style="font-weight:700;margin-top:18px;">In the report</div>
-        <p class="muted">Camera model, firmware and lens, GoMaxWebcam, Python and Windows versions, the name of the USB driver and virtual camera, the result and timing of every step, warnings from the app, and your answers.</p>
-        <div style="font-weight:700;">Never in the report</div>
-        <p class="muted">Pictures, camera serial number, Wi&#8209;Fi names or passwords, network addresses, your name, your computer's name, or file locations. Please keep personal details out of your comments too.</p>
-        <p><strong>Nothing is sent automatically.</strong> At the end you see the whole report and decide whether to email it.</p>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h2>In the report</h2>
+          <p class="muted">Camera model, firmware and lens, GoMaxWebcam, Python and Windows versions, the name of the USB driver and virtual camera, the result and timing of every step, warnings from the app, and your answers.</p>
+        </div>
+        <div class="card">
+          <h2>Never in the report</h2>
+          <p class="muted">Pictures, camera serial number, Wi&#8209;Fi names or passwords, network addresses, your name, your computer's name, or file locations. Please keep personal details out of your comments too.</p>
+        </div>
+      </div>
+      <p><strong>Nothing is sent automatically.</strong> At the end you see the whole report and decide whether to email it.</p>
+      <div class="equal">
+        <button class="btn" @click="page = 'settings'">Not now</button>
         <button class="btn primary" @click="testStart()">Start</button>
       </div>
     </div>
 
     <!-- 2. Checks -->
-    <div x-show="test.view === 'run'">
-      <div class="card" x-show="test.data.prompt" style="border-color:var(--gp-accent);" role="status">
-        <div style="font-size:1.05rem;font-weight:700;" x-text="test.data.prompt"></div>
-      </div>
-      <div class="card">
+    <div class="stack" x-show="test.view === 'run'">
+      <div class="card" x-show="test.data.prompt" role="status"><h2 x-text="test.data.prompt"></h2></div>
+      <div class="card" style="gap:0">
         <template x-for="step in test.data.steps" :key="step.id">
           <div class="test-step">
             <span class="test-mark" :class="step.result || (step.id === test.data.current ? 'run' : 'wait')"
                   x-text="step.result ? { pass: 'Passed', fail: 'Failed', skipped: 'Skipped' }[step.result] : step.id === test.data.current ? 'Testing' : ''"></span>
-            <div style="flex:1;min-width:0;">
-              <div style="font-weight:600;" x-text="step.title"></div>
-              <div class="muted" x-show="step.detail" x-text="step.detail" style="overflow-wrap:anywhere;"></div>
-              <div x-show="step.hint" x-text="step.hint" style="font-size:0.85rem;margin-top:4px;"></div>
-              <progress x-show="step.id === test.data.current" :value="test.data.progress" max="1" style="height:4px;margin:8px 0 0;"></progress>
+            <div>
+              <div x-text="step.title"></div>
+              <div class="muted" x-show="step.detail" x-text="step.detail" style="overflow-wrap:anywhere"></div>
+              <div class="muted" x-show="step.hint" x-text="step.hint"></div>
+              <progress x-show="step.id === test.data.current" :value="test.data.progress" max="1" style="margin-top:10px"></progress>
             </div>
           </div>
         </template>
       </div>
-      <div class="actions">
-        <button class="btn" x-show="test.data.running" @click="testAction('skip')">Skip this step</button>
+      <div class="equal">
         <button class="btn" x-show="test.data.running" @click="testCancel()">Stop the test</button>
+        <button class="btn" x-show="test.data.running" @click="testAction('skip')">Skip this step</button>
         <button class="btn primary" x-show="!test.data.running" @click="test.view = 'questions'">Continue</button>
       </div>
     </div>
 
     <!-- 3. Questions -->
-    <div x-show="test.view === 'questions'">
-      <div class="card">
-        <div x-show="test.data.needs_model || test.model" style="margin-bottom:18px;">
-          <label for="testModel" style="font-weight:600;">Which GoPro do you have?</label>
-          <select id="testModel" class="box" x-model="test.model" style="margin-top:6px;">
+    <div class="stack" x-show="test.view === 'questions'">
+      <div class="card" style="gap:22px">
+        <div x-show="test.data.needs_model || test.model">
+          <label for="testModel">Which GoPro do you have?</label>
+          <select id="testModel" x-model="test.model">
             <option value="">Choose a model</option>
             <template x-for="m in test.models" :key="m"><option :value="m" x-text="m"></option></template>
           </select>
-          <input class="box" x-show="test.model === 'Other'" x-model="test.otherModel" maxlength="40" placeholder="Model name" aria-label="Model name" style="margin-top:8px;">
+          <input class="box" x-show="test.model === 'Other'" x-model="test.otherModel" maxlength="40" placeholder="Model name" aria-label="Model name" style="margin-top:8px">
         </div>
         <template x-for="q in testQuestions" :key="q.key">
-          <div>
-            <div style="font-weight:600;" x-text="q.text"></div>
+          <div role="group" :aria-label="q.text">
+            <div class="label" x-text="q.text"></div>
             <div class="choice">
               <template x-for="o in q.options" :key="o[0]">
                 <label><input type="radio" :name="q.key" :value="o[0]" x-model="test.answers[q.key]"><span x-text="o[1]"></span></label>
@@ -930,651 +616,471 @@ kbd.wide { padding: 2px 14px; }
             </div>
           </div>
         </template>
-        <div style="font-weight:600;">Which apps did you try?</div>
-        <div class="choice">
-          <template x-for="a in ['Zoom', 'Google Meet', 'Microsoft Teams', 'OBS', 'Discord', 'Other']" :key="a">
-            <label><input type="checkbox" :value="a" x-model="test.answers.apps"><span x-text="a"></span></label>
-          </template>
+        <div role="group" aria-label="Which apps did you try?">
+          <div class="label">Which apps did you try?</div>
+          <div class="choice">
+            <template x-for="a in ['Zoom', 'Google Meet', 'Microsoft Teams', 'OBS', 'Discord', 'Other']" :key="a">
+              <label><input type="checkbox" :value="a" x-model="test.answers.apps"><span x-text="a"></span></label>
+            </template>
+          </div>
         </div>
-        <label for="testComments" style="font-weight:600;">Anything else? (optional)</label>
-        <textarea id="testComments" class="box" rows="3" maxlength="1000" x-model="test.answers.comments" style="margin-top:6px;"></textarea>
+        <div>
+          <label for="testComments">Anything else? (optional)</label>
+          <textarea id="testComments" rows="3" maxlength="1000" x-model="test.answers.comments"></textarea>
+        </div>
       </div>
-      <div class="actions">
+      <div class="equal">
         <button class="btn" @click="test.view = 'run'">Back</button>
         <button class="btn primary" @click="testReport()">Show my report</button>
       </div>
     </div>
 
     <!-- 4. Review and send -->
-    <div x-show="test.view === 'review'">
+    <div class="stack" x-show="test.view === 'review'">
       <div class="card">
-        <div style="font-weight:700;" x-text="test.report.subject"></div>
-        <p class="muted" style="margin:6px 0 12px;">This is everything the report contains. Nothing has been sent.</p>
-        <pre class="report-text" x-text="test.report.text" tabindex="0"></pre>
-        <label for="testComments2" style="font-weight:600;display:block;margin-top:16px;">Your comments</label>
-        <textarea id="testComments2" class="box" rows="2" maxlength="1000" x-model="test.answers.comments" @change="testReport()" style="margin-top:6px;"></textarea>
-      </div>
-      <div class="card">
-        <div class="actions">
-          <a class="btn primary" :href="test.report.mailto" style="text-decoration:none;">Open email</a>
+        <h2 x-text="test.report.subject"></h2>
+        <p class="muted">This is everything the report contains. Nothing has been sent.</p>
+        <pre x-text="test.report.text" tabindex="0"></pre>
+        <div>
+          <label for="testComments2">Your comments</label>
+          <textarea id="testComments2" rows="2" maxlength="1000" x-model="test.answers.comments" @change="testReport()"></textarea>
+        </div>
+        <div class="equal">
+          <a class="btn primary" :href="test.report.mailto">Open email</a>
           <button class="btn" @click="copyText(test.report.text, 'Report copied')">Copy report</button>
           <button class="btn" @click="testSave()">Save report file</button>
         </div>
-        <p class="muted" style="margin:14px 0 0;">
-          No mail program? Send the copied report to <strong style="color:var(--gp-text);" x-text="test.report.address"></strong>
-          <button class="btn btn-sm" @click="copyText(test.report.address, 'Address copied')" style="margin-left:6px;">Copy address</button>
-        </p>
+        <div class="row">
+          <p class="muted">No mail program? Send the copied report to <strong style="color:var(--ink)" x-text="test.report.address"></strong>.</p>
+          <button class="btn" @click="copyText(test.report.address, 'Address copied')">Copy address</button>
+        </div>
       </div>
-      <div class="actions">
+      <div class="equal">
         <button class="btn" @click="test.view = 'questions'">Back</button>
-        <button class="btn" @click="page = 'home'">Done</button>
         <button class="btn" @click="test.view = 'intro'">Test another camera</button>
+        <button class="btn" @click="page = 'home'">Done</button>
       </div>
     </div>
   </div>
 
   <!-- ══════════════ SETTINGS PAGE ══════════════ -->
   <div class="page" :class="{ active: page === 'settings' }">
-    <div class="page-header">
-      <h2>Settings</h2>
-    </div>
+    <div class="page-head"><h1>Settings</h1><span class="muted">GoMaxWebcam __APP_VERSION__</span></div>
 
-    <!-- Transport Priority -->
-    <div class="card">
-      <div class="card-title">
-        <span class="tip">
-          Connection Order
-          <i class="tip-icon" tabindex="0">i</i>
-          <span class="tip-text">The app tries each connection from top to bottom and switches to the next one if it fails. The green one is in use.</span>
-        </span>
-      </div>
-      <p style="font-size:0.8rem;color:var(--gp-muted);margin:0 0 12px;">
-        The first connection that works is used. Use the arrows to change the order.
-      </p>
-      <ul class="transport-list">
-        <template x-for="(t, i) in transport.priority" :key="t">
-          <li :class="{ active: t === status.transport }">
-            <span style="display:flex;align-items:center;">
-              <span class="handle">&#x2630;</span>
-              <span>
-                <span class="t-name" x-text="transportLabel(t)"></span>
-                <span style="display:block;font-size:0.72rem;color:var(--gp-muted);" x-text="transportDesc(t)"></span>
-              </span>
-            </span>
-            <span class="t-actions">
-              <button class="btn btn-sm" :disabled="i === 0" @click="moveTransport(i, -1)" title="Move up (higher priority)">&uarr;</button>
-              <button class="btn btn-sm" :disabled="i === transport.priority.length - 1" @click="moveTransport(i, 1)" title="Move down (lower priority)">&darr;</button>
-            </span>
-          </li>
-        </template>
-      </ul>
-    </div>
-
-    <!-- Manual Transport Switch -->
-    <div class="card">
-      <div class="card-title">
-        <span class="tip">
-          Switch Now
-          <i class="tip-icon" tabindex="0">i</i>
-          <span class="tip-text">Change the connection right now, whatever the order above says. If it does not work, the app returns to the one in use.</span>
-        </span>
-      </div>
-      <p style="font-size:0.8rem;color:var(--gp-muted);margin:0 0 12px;">The blue one is in use.</p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn" @click="switchTransport('usb')"
-                :class="{ primary: status.transport === 'USB' }"
-                title="Direct cable connection">USB Cable</button>
-        <button class="btn" @click="switchTransport('cohn')"
-                :class="{ primary: status.transport === 'COHN' }"
-                title="Stream over home Wi‑Fi (requires setup)">Home Wi‑Fi</button>
-      </div>
-    </div>
-
-    <!-- Keyboard shortcuts -->
-    <div class="card" id="shortcut-settings">
-      <div class="card-title">Keyboard shortcuts</div>
-      <p class="muted" style="margin:0 0 12px;">They work while this page is in front. Press a key's button, then the new key. Ctrl and Alt combinations work too.</p>
-      <template x-for="a in shortcutList" :key="a.id">
-        <div class="kbd-row">
-          <div class="k-desc" x-text="a.label"></div>
-          <div style="display:flex;gap:6px;">
-            <button class="btn btn-sm" :class="{ primary: capturing === a.id }" @click="capturing = capturing === a.id ? '' : a.id"
-                    :aria-label="'Change the key for: ' + a.label"
-                    x-text="capturing === a.id ? 'Press a key…' : keyLabel(a.id) || 'None'"></button>
-            <button class="btn btn-sm" x-show="keyFor(a.id)" @click="assignKey(a.id, '')" :aria-label="'Remove the key for: ' + a.label">&times;</button>
-          </div>
-        </div>
-      </template>
-      <button class="btn btn-sm" style="margin-top:12px;" @click="resetShortcuts()">Use the original keys</button>
-    </div>
-
-    <!-- Version -->
-    <div class="card">
-      <div class="card-title">About</div>
-      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
-        <span>GoMaxWebcam __APP_VERSION__</span>
-        <button class="btn btn-sm" @click="checkUpdate()" :disabled="update.busy">Check for updates</button>
-        <span class="muted" x-text="update.text"></span>
-        <a x-show="update.url" :href="update.url" target="_blank" rel="noreferrer">Open the download page</a>
-        <button class="btn btn-sm" style="margin-left:auto;" @click="quitApp()">Quit GoMaxWebcam</button>
-      </div>
-      <p class="muted" style="margin:10px 0 0;">The app contacts the internet only when you press "Check for updates".</p>
-    </div>
-
-    <!-- Toggles -->
-    <div class="card">
-      <div class="card-title">General</div>
-      <div class="toggle-row">
-        <div>
-          <div class="toggle-label">
+    <section class="card">
+      <h2>App</h2>
+      <div class="rows">
+        <div class="row">
+          <div>
             <span class="tip">
               Auto-Start on Login
               <i class="tip-icon" tabindex="0">i</i>
               <span class="tip-text">Automatically launch GoMaxWebcam when you log into your computer. Your GoPro will be ready as a webcam as soon as you sit down — no manual start needed.</span>
             </span>
+            <div class="muted">Starts with your computer</div>
           </div>
-          <div class="toggle-desc">Launch GoMaxWebcam when you log in</div>
+          <div class="switch"><input type="checkbox" aria-label="Auto-Start on Login" x-model="settings.auto_start" @change="saveAutoStart()"><span></span></div>
         </div>
-        <label class="toggle-switch">
-          <input type="checkbox" x-model="settings.auto_start" @change="saveAutoStart()">
-          <span class="slider"></span>
-        </label>
-      </div>
-      <div class="toggle-row">
-        <div>
-          <div class="toggle-label">
+        <div class="row adv">
+          <div>
             <span class="tip tip-left">
               Debug Logging
               <i class="tip-icon" tabindex="0">i</i>
               <span class="tip-text">Records detailed technical information to log files. Only enable this when troubleshooting a problem — it creates much larger log files and may slightly affect performance. Leave it off for normal use.</span>
             </span>
+            <div class="muted">Writes more details to the log</div>
           </div>
-          <div class="toggle-desc">Verbose logging for troubleshooting (log files grow faster)</div>
+          <div class="switch"><input type="checkbox" aria-label="Debug Logging" x-model="settings.debug_logging" @change="saveSetting('debug_logging', settings.debug_logging)"><span></span></div>
         </div>
-        <label class="toggle-switch">
-          <input type="checkbox" x-model="settings.debug_logging" @change="saveSetting('debug_logging', settings.debug_logging)">
-          <span class="slider"></span>
-        </label>
+        <div class="row">
+          <div>Updates<div class="muted">
+            <span x-text="update.text || 'The app contacts the internet only when you press this.'"></span>
+            <a x-show="update.url" :href="update.url" target="_blank" rel="noreferrer">Open the download page</a>
+          </div></div>
+          <button class="btn" @click="checkUpdate()" :disabled="update.busy">Check for updates</button>
+        </div>
+        <div class="row">
+          <div>Help test with your GoPro<div class="muted">A guided check of about 5 minutes. Nothing is sent unless you send it.</div></div>
+          <button class="btn" @click="openTest()">Start the test</button>
+        </div>
+        <div class="row">
+          <div>Quit GoMaxWebcam<div class="muted">Your GoPro stops being a webcam until you start the app again.</div></div>
+          <button class="btn" @click="quitApp()">Quit</button>
+        </div>
       </div>
-    </div>
+    </section>
+
+    <section class="card adv">
+      <h2>Connection</h2>
+      <div class="rows">
+        <div class="row">
+          <div>
+            <span class="tip">
+              Switch Now
+              <i class="tip-icon" tabindex="0">i</i>
+              <span class="tip-text">Change the connection right now, whatever the order below says. If it does not work, the app returns to the one in use.</span>
+            </span>
+            <div class="muted">The white one is in use</div>
+          </div>
+          <div class="seg">
+            <button @click="switchTransport('usb')" :aria-pressed="status.transport === 'USB'" :disabled="busy">USB</button>
+            <button @click="switchTransport('cohn')" :aria-pressed="status.transport === 'COHN'" :disabled="busy">Wi&#8209;Fi</button>
+          </div>
+        </div>
+        <div class="row">
+          <div>
+            <span class="tip">
+              Connection Order
+              <i class="tip-icon" tabindex="0">i</i>
+              <span class="tip-text">The app tries the first connection and switches to the next one if it fails.</span>
+            </span>
+            <div class="muted" x-text="transport.priority.map(transportLabel, this).join(' first, then ')"></div>
+          </div>
+          <button class="btn" @click="moveTransport(0, 1)" :disabled="busy || transport.priority.length < 2">Swap the order</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="shortcut-settings" style="scroll-margin-top:calc(var(--bar) + 16px)">
+      <h2>Keyboard shortcuts</h2>
+      <p class="muted">They work while this page is in front. Press a key's button, then the new key. Ctrl and Alt combinations work too.</p>
+      <div class="keys">
+        <template x-for="a in shortcutList" :key="a.id">
+          <div class="key-row">
+            <div x-text="a.label"></div>
+            <button class="btn small" :class="{ primary: capturing === a.id }" @click="capturing = capturing === a.id ? '' : a.id"
+                    :aria-label="'Change the key for: ' + a.label"
+                    x-text="capturing === a.id ? 'Press a key…' : keyLabel(a.id) || 'None'"></button>
+            <button class="btn small" data-off :disabled="!keyFor(a.id)" @click="assignKey(a.id, '')" :aria-label="'Remove the key for: ' + a.label">&times;</button>
+          </div>
+        </template>
+      </div>
+      <button class="btn wide" @click="resetShortcuts()">Use the original keys</button>
+    </section>
   </div>
 
-  <!-- ══════════════ ADVANCED / DIAGNOSTICS PAGE ══════════════ -->
+  <!-- ══════════════ DIAGNOSTICS PAGE ══════════════ -->
   <div class="page" :class="{ active: page === 'diagnostics' }">
-    <div class="page-header">
-      <h2>Advanced &amp; Diagnostics</h2>
-      <button class="btn" @click="exportDiagnostics()">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
-        Export
+    <div class="page-head"><h1>Diagnostics</h1><button class="btn" @click="exportDiagnostics()">Save as a file</button></div>
+
+    <section class="card">
+      <h2>Camera</h2>
+      <div class="stats nums">
+        <div class="stat"><span>Model</span><b x-text="cameraInfo.model_name || '–'"></b></div>
+        <div class="stat"><span>Firmware</span><b x-text="cameraInfo.firmware_version || '–'"></b></div>
+        <div class="stat"><span>Connection</span><b x-text="status.transport ? transportLabel(status.transport) : 'None'"></b></div>
+        <div class="stat"><span>App running for</span><b x-text="uptime"></b></div>
+        <div class="stat"><span>Battery</span><b x-text="camState.battery >= 0 ? camState.battery + '%' : '–'"></b></div>
+        <div class="stat"><span>Space left</span><b x-text="camState.remainingSpaceGb || '–'"></b></div>
+        <div class="stat"><span>Photos left</span><b x-text="camState.remainingPhotos ? camState.remainingPhotos.toLocaleString() : '–'"></b></div>
+        <div class="stat"><span>Video time left</span><b x-text="formatDuration(camState.remainingVideoTime)"></b></div>
+      </div>
+    </section>
+
+    <section class="card" x-show="diagnostics.health !== 'unknown'">
+      <h2>Video</h2>
+      <div class="charts">
+        <div><div class="label">Frames per second</div><div class="chart-wrap"><canvas x-ref="chartFps"></canvas></div></div>
+        <div><div class="label">Uneven timing (ms)</div><div class="chart-wrap"><canvas x-ref="chartJitter"></canvas></div></div>
+        <div><div class="label">Decoding time (ms)</div><div class="chart-wrap"><canvas x-ref="chartDecode"></canvas></div></div>
+      </div>
+      <div class="stats nums">
+        <div class="stat"><span>Average decoding</span><b x-text="diagnostics.avg_decode_ms.toFixed(1) + ' ms'"></b></div>
+        <div class="stat"><span>Average unevenness</span><b x-text="diagnostics.avg_jitter_ms.toFixed(1) + ' ms'"></b></div>
+        <div class="stat"><span>Frames dropped</span><b x-text="diagnostics.frame_drops"></b></div>
+        <div class="stat"><span>Share dropped</span><b x-text="(diagnostics.drop_rate * 100).toFixed(2) + '%'"></b></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <button class="fold" @click="showRawSettings = !showRawSettings" :aria-expanded="showRawSettings">
+        Camera settings as the camera reports them
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
       </button>
-    </div>
-
-    <!-- Camera Hardware Info -->
-    <div class="card">
-      <div class="card-title">Camera Hardware</div>
-      <div class="stat-grid">
-        <div class="stat-item"><div class="stat-label">Model</div><div class="stat-value" x-text="cameraInfo.model_name || '--'"></div></div>
-        <div class="stat-item"><div class="stat-label">Firmware</div><div class="stat-value" x-text="cameraInfo.firmware_version || '--'"></div></div>
-      </div>
-    </div>
-
-    <!-- Connection Info -->
-    <div class="card">
-      <div class="card-title">Connection</div>
-      <div class="stat-grid">
-        <div class="stat-item">
-          <div class="stat-label">Status</div>
-          <div class="stat-value" style="display:flex;align-items:center;gap:6px;">
-            <span class="status-dot" :class="camState.connected ? 'streaming' : 'error'" style="margin:0;"></span>
-            <span x-text="camState.connected ? 'Connected' : 'Disconnected'"></span>
-          </div>
-        </div>
-        <div class="stat-item"><div class="stat-label">Connection Type</div><div class="stat-value" x-text="status.transport ? transportLabel(status.transport) : '--'"></div></div>
-        <div class="stat-item"><div class="stat-label">App Uptime</div><div class="stat-value" x-text="uptime"></div></div>
-      </div>
-    </div>
-
-    <!-- Camera Status Detail -->
-    <div class="card">
-      <div class="card-title">Camera Status (Live)</div>
-      <div class="stat-grid">
-        <div class="stat-item"><div class="stat-label">Battery</div><div class="stat-value" x-text="camState.battery >= 0 ? camState.battery + '%' : '--'"></div></div>
-        <div class="stat-item"><div class="stat-label">Storage Free</div><div class="stat-value" x-text="camState.remainingSpaceGb || '--'"></div></div>
-        <div class="stat-item"><div class="stat-label">Photos Left</div><div class="stat-value" x-text="camState.remainingPhotos ? camState.remainingPhotos.toLocaleString() : '--'"></div></div>
-        <div class="stat-item"><div class="stat-label">Video Time Left</div><div class="stat-value" x-text="formatDuration(camState.remainingVideoTime)"></div></div>
-        <div class="stat-item"><div class="stat-label">Recording</div><div class="stat-value" :style="camState.encoding ? 'color:var(--gp-red)' : ''" x-text="camState.encoding ? 'Yes (' + formatDuration(camState.videoDuration) + ')' : 'No'"></div></div>
-        <div class="stat-item"><div class="stat-label">Mode</div><div class="stat-value" x-text="camState.mode || '--'"></div></div>
-      </div>
-    </div>
-
-    <!-- Raw Camera Settings (collapsible) -->
-    <div class="card">
-      <div class="card-title" style="cursor:pointer;" @click="showRawSettings = !showRawSettings">
-        Raw Camera Settings
-        <span style="float:right;color:var(--gp-muted);" x-text="showRawSettings ? '▲' : '▼'"></span>
-      </div>
-      <div x-show="showRawSettings" style="max-height:300px;overflow-y:auto;">
-        <pre style="font-size:0.7rem;color:var(--gp-muted);white-space:pre-wrap;word-break:break-all;margin:0;" x-text="JSON.stringify(diagRawSettings, null, 2)"></pre>
-      </div>
-    </div>
-
-    <!-- Pipeline Charts (only visible when pipeline is active) -->
-    <div class="card" x-show="diagnostics.health !== 'unknown'">
-      <div class="card-title">Pipeline Performance</div>
-      <div class="chart-wrap"><canvas x-ref="chartFps"></canvas></div>
-      <div class="chart-wrap" style="margin-top:12px;"><canvas x-ref="chartJitter"></canvas></div>
-      <div class="chart-wrap" style="margin-top:12px;"><canvas x-ref="chartDecode"></canvas></div>
-      <div class="diag-stats" style="margin-top:12px;">
-        <div class="diag-stat"><div class="ds-val" x-text="diagnostics.avg_decode_ms.toFixed(1)"></div><div class="ds-lbl">Avg Decode (ms)</div></div>
-        <div class="diag-stat"><div class="ds-val" x-text="diagnostics.avg_jitter_ms.toFixed(1)"></div><div class="ds-lbl">Avg Jitter (ms)</div></div>
-        <div class="diag-stat"><div class="ds-val" x-text="(diagnostics.drop_rate * 100).toFixed(2) + '%'"></div><div class="ds-lbl">Drop Rate</div></div>
-        <div class="diag-stat"><div class="ds-val" style="color:var(--gp-red);" x-text="diagnostics.frame_drops"></div><div class="ds-lbl">Frame Drops</div></div>
-      </div>
-    </div>
+      <pre x-show="showRawSettings" x-text="JSON.stringify(diagRawSettings, null, 2)" tabindex="0"></pre>
+    </section>
   </div>
 
-  <!-- ══════════════ CONNECT PAGE (camera setup) ══════════════ -->
+  <!-- ══════════════ WI-FI AND BLUETOOTH PAGE ══════════════ -->
   <div class="page" :class="{ active: page === 'setup' }">
-    <div class="page-header">
-      <h2>Wi&#8209;Fi and Bluetooth</h2>
-    </div>
-
-    <p style="font-size:0.9rem;color:var(--gp-muted);margin:0 0 18px;max-width:640px;">
-      With a <strong>USB cable</strong> you need nothing on this page. Without one, the picture comes over your home
-      Wi&#8209;Fi (HERO12 and HERO13), and Bluetooth sets that up and works as a remote. Both are
-      <strong>experimental</strong>: tested with a real HERO13 only. Connecting over Bluetooth can take half a minute, and sometimes needs a second try.
+    <div class="page-head"><h1>Wi&#8209;Fi and Bluetooth</h1></div>
+    <p class="muted">
+      With a USB cable you need nothing on this page. Without one, the picture comes over your home Wi&#8209;Fi (HERO12 and
+      HERO13). This is experimental: it was tested with a real HERO13 only, and sometimes needs a second try.
     </p>
 
-    <div class="card" x-show="!wireless.available">
-      <div class="card-title">One more package needed</div>
+    <section class="card" x-show="!wireless.available">
+      <h2>One more package needed</h2>
       <p x-show="!wireless.command">This Windows build does not include wireless use. Install GoMaxWebcam with Python instead; the project page on GitHub says how.</p>
-      <div x-show="wireless.command">
-      <p>The Bluetooth package is missing. Quit GoMaxWebcam, run this command, then start it again:</p>
-      <pre class="report-text" x-text="wireless.command"></pre>
-      <button class="btn" style="margin-top:12px;" @click="copyText(wireless.command, 'Command copied')">Copy command</button>
-      </div>
+      <p x-show="wireless.command">The Bluetooth package is missing. Quit GoMaxWebcam, run this command, then start it again:</p>
+      <pre x-show="wireless.command" x-text="wireless.command"></pre>
+      <button class="btn wide" x-show="wireless.command" @click="copyText(wireless.command, 'Command copied')">Copy command</button>
+    </section>
+
+    <div class="grid-2" x-show="wireless.available">
+      <section class="card">
+        <h2>First time</h2>
+        <p class="muted">Choose the camera, then enter your home Wi&#8209;Fi name and password. They are sent to the camera over Bluetooth.</p>
+        <button class="btn wide foot" @click="wizardOpen()">Set up the camera</button>
+      </section>
+      <section class="card">
+        <h2>Set up before</h2>
+        <p class="muted" x-text="bleStatus || 'Wakes the camera, puts it back on your Wi‑Fi and starts the video. Takes about half a minute, without a password.'" role="status"></p>
+        <button class="btn primary wide foot" @click="bleAutoConnect()" :disabled="bleConnecting">
+          <span class="spinner" x-show="bleConnecting"></span>
+          <span x-text="bleConnecting ? 'Connecting…' : 'Connect with Bluetooth'"></span>
+        </button>
+      </section>
     </div>
 
-    <div x-show="wireless.available">
-    <!-- Recommended: one-tap Bluetooth setup -->
-    <div class="card" style="border-color:var(--gp-green);">
-      <div class="card-title" style="color:var(--gp-green);">Camera already on your Wi&#8209;Fi</div>
-      <p style="font-size:0.88rem;color:var(--gp-muted);margin:0 0 12px;">
-        If the camera has joined your home Wi&#8209;Fi before, this wakes it, puts it back on the
-        Wi&#8209;Fi and starts the video. It takes about half a minute and needs no password.
-      </p>
-      <button @click="bleAutoConnect()" :disabled="bleConnecting"
-        style="padding:10px 22px;border-radius:8px;border:none;background:var(--gp-green);color:white;cursor:pointer;font-weight:600;">
-        <span x-text="bleConnecting ? 'Connecting…' : 'Connect with Bluetooth'"></span>
-      </button>
-      <div x-show="bleStatus" style="margin-top:10px;font-size:0.85rem;color:var(--gp-muted);" x-text="bleStatus"></div>
-    </div>
-
-    <!-- Step-by-step wizard (if you want your own Wi-Fi name/password) -->
-    <div class="card">
-      <div class="card-title">First time</div>
-      <p style="font-size:0.85rem;color:var(--gp-muted);margin:0 0 12px;">
-        Step by step: choose the camera, then enter your home Wi&#8209;Fi name and password. They are
-        sent to the camera over Bluetooth.
-      </p>
-      <button class="btn primary" @click="wizardOpen()">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-        Open Setup Wizard
-      </button>
-    </div>
-
-    <!-- Bluetooth remote -->
-    <div class="card" id="bluetooth-remote">
-      <div class="card-title">Bluetooth remote</div>
-      <p style="font-size:0.85rem;color:var(--gp-muted);margin:0 0 12px;">
-        Control the camera without a cable or Wi&#8209;Fi. Connecting also wakes a sleeping camera. Bluetooth is too
-        slow for the picture, and the camera cannot record while it is a webcam.
-      </p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <button class="btn primary" x-show="!remote.connected" :disabled="remote.busy" @click="remoteCall('connect')"
-          x-text="remote.busy ? 'Connecting…' : 'Connect remote'"></button>
-        <template x-if="remote.connected">
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <strong x-text="remote.camera_name || 'GoPro'"></strong>
-            <span style="color:var(--gp-muted);" x-show="remote.battery != null" x-text="remote.battery + '% battery'"></span>
-            <span style="color:var(--gp-red);" x-show="remote.recording">Recording</span>
-          </div>
-        </template>
+    <section class="card" id="bluetooth-remote" x-show="wireless.available">
+      <div style="display:flex;justify-content:space-between;gap:16px">
+        <h2>Bluetooth remote</h2>
+        <span class="muted nums" x-show="remote.connected"
+              x-text="(remote.camera_name || 'GoPro') + (remote.battery != null ? ' · ' + remote.battery + '% battery' : '') + (remote.recording ? ' · Recording' : '')"></span>
       </div>
-      <div x-show="remote.connected" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
-        <button class="btn" :disabled="remote.busy" @click="remoteCommand(remote.recording ? 'stop' : 'record')"
-          x-text="remote.recording ? 'Stop' : (remote.mode === 'photo' ? 'Take photo' : 'Record')"></button>
-        <button class="btn" :disabled="remote.busy || !remote.recording" @click="remoteCommand('highlight')">Mark highlight</button>
-        <template x-for="m in [['video', 'Video'], ['photo', 'Photo'], ['timelapse', 'Time lapse']]" :key="m[0]">
-          <button class="btn" :class="{ primary: remote.mode === m[0] }" :disabled="remote.busy || remote.recording"
-            :aria-pressed="remote.mode === m[0]" @click="remoteCommand(m[0])" x-text="m[1]"></button>
-        </template>
-        <button class="btn" :disabled="remote.busy" @click="remoteCommand('sleep')">Sleep</button>
-        <button class="btn" :disabled="remote.busy" @click="remoteCall('disconnect')">Disconnect</button>
-      </div>
-      <div x-show="remote.error" role="alert" class="wizard-error" style="margin-top:12px;" x-text="remote.error"></div>
-    </div>
-
-    <!-- Advanced: manual credentials (collapsed by default) -->
-    <div class="card">
-      <div class="card-title" style="cursor:pointer;" @click="showManualConnect = !showManualConnect">
-        Advanced &middot; Enter Credentials Manually
-        <span style="float:right;color:var(--gp-muted);" x-text="showManualConnect ? '▲' : '▼'"></span>
-      </div>
-      <div x-show="showManualConnect">
-        <p style="font-size:0.85rem;color:var(--gp-muted);margin:0 0 12px;">
-          Already have your camera's Wi‑Fi connection details? Enter them here. You can find these
-          in the GoPro Quik app under Connections &gt; Camera Info. Most people won't need this.
-        </p>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
-          <div style="flex:1;min-width:140px;">
-            <label style="font-size:0.75rem;color:var(--gp-muted);display:block;margin-bottom:4px;">Camera IP address</label>
-            <input type="text" x-model="manualCohnIp" placeholder="192.168.1.x"
-              style="width:100%;padding:8px;border-radius:6px;border:1px solid var(--gp-border);background:var(--gp-surface);color:var(--gp-text);font-size:0.9rem;">
-          </div>
-          <div style="flex:1;min-width:100px;">
-            <label style="font-size:0.75rem;color:var(--gp-muted);display:block;margin-bottom:4px;">Username</label>
-            <input type="text" x-model="manualCohnUser" placeholder="gopro"
-              style="width:100%;padding:8px;border-radius:6px;border:1px solid var(--gp-border);background:var(--gp-surface);color:var(--gp-text);font-size:0.9rem;">
-          </div>
-          <div style="flex:1;min-width:120px;">
-            <label style="font-size:0.75rem;color:var(--gp-muted);display:block;margin-bottom:4px;">Password</label>
-            <input type="password" autocomplete="off" x-model="manualCohnPass" placeholder="Camera password"
-              style="width:100%;padding:8px;border-radius:6px;border:1px solid var(--gp-border);background:var(--gp-surface);color:var(--gp-text);font-size:0.9rem;">
-          </div>
-          <button @click="connectManualCohn()"
-            style="padding:8px 20px;border-radius:6px;border:none;background:var(--gp-accent);color:white;cursor:pointer;font-weight:600;white-space:nowrap;">
-            Connect
-          </button>
+      <p class="muted">Controls the camera without a cable or Wi&#8209;Fi, and wakes it. Bluetooth is too slow for the picture, and the camera cannot record while it is a webcam.</p>
+      <button class="btn wide" x-show="!remote.connected" :disabled="remote.busy" @click="remoteCall('connect')"
+              x-text="remote.busy ? 'Connecting…' : 'Connect remote'"></button>
+      <div class="stack" style="gap:8px" x-show="remote.connected">
+        <div class="seg" role="group" aria-label="Mode">
+          <template x-for="m in [['video', 'Video'], ['photo', 'Photo'], ['timelapse', 'Time lapse']]" :key="m[0]">
+            <button :disabled="remote.busy || remote.recording" :aria-pressed="remote.mode === m[0]" @click="remoteCommand(m[0])" x-text="m[1]"></button>
+          </template>
+        </div>
+        <div class="equal">
+          <button class="btn primary" :disabled="remote.busy" @click="remoteCommand(remote.recording ? 'stop' : 'record')"
+                  x-text="remote.recording ? 'Stop' : (remote.mode === 'photo' ? 'Take photo' : 'Record')"></button>
+          <button class="btn" :disabled="remote.busy || !remote.recording" @click="remoteCommand('highlight')">Mark highlight</button>
+        </div>
+        <div class="equal">
+          <button class="btn" :disabled="remote.busy" @click="remoteCommand('sleep')">Sleep</button>
+          <button class="btn" :disabled="remote.busy" @click="remoteCall('disconnect')">Disconnect</button>
         </div>
       </div>
-    </div>
-    </div>
+      <div x-show="remote.error" role="alert" class="error-note" x-text="remote.error"></div>
+    </section>
+
+    <section class="card adv" x-show="wireless.available">
+      <h2>Connect with known details</h2>
+      <p class="muted">If you already have the camera's address, user name and password. The GoPro Quik app shows them under Connections &gt; Camera Info.</p>
+      <div class="grid-2">
+        <div><label for="cohnIp">Camera address</label><input id="cohnIp" type="text" x-model="manualCohnIp" placeholder="192.168.1.20" autocomplete="off"></div>
+        <div><label for="cohnUser">User name</label><input id="cohnUser" type="text" x-model="manualCohnUser" placeholder="gopro" autocomplete="off"></div>
+        <div><label for="cohnPass">Password</label><input id="cohnPass" type="password" x-model="manualCohnPass" autocomplete="off"></div>
+        <div style="align-self:end"><button class="btn wide" @click="connectManualCohn()">Connect</button></div>
+      </div>
+    </section>
   </div>
 
-  <!-- ══════════════ MEDIA BROWSER PAGE ══════════════ -->
+  <!-- ══════════════ MEDIA PAGE ══════════════ -->
   <div class="page" :class="{ active: page === 'media' }">
-    <div class="page-header">
-      <h2>Photos and videos<span class="muted" style="margin-left:12px;" x-text="mediaFiles.length ? mediaFiles.length + ' on the camera' : ''"></span></h2>
+    <div class="page-head">
+      <div><h1>Photos and videos</h1><p class="muted" x-show="mediaFiles.length" x-text="mediaFiles.length + ' on the camera'"></p></div>
       <button class="btn" @click="loadMediaList()" :disabled="mediaLoading || !canReachFiles()" x-text="mediaLoading ? 'Loading…' : 'Refresh'"></button>
     </div>
 
-    <div class="card" x-show="!canReachFiles()">
-      <p style="margin-top:0;">Connect your GoPro to see what is on it. A USB cable and home Wi&#8209;Fi both work, also while the webcam is turned off.</p>
-      <div x-show="wireless.available">
-        <p class="muted">Bluetooth alone is too slow for pictures. It can wake the camera and put it back on your Wi&#8209;Fi, if that was set up before.</p>
-        <button class="btn primary" @click="bleAutoConnect()" :disabled="bleConnecting" x-text="bleConnecting ? 'Connecting…' : 'Connect with Bluetooth'"></button>
-        <p class="muted" x-show="bleStatus" x-text="bleStatus" role="status"></p>
-      </div>
-    </div>
-    <div x-show="canReachFiles() && mediaFiles.length === 0" class="muted" style="text-align:center;padding:40px;">
-      <p x-text="mediaLoading ? 'Reading the memory card…' : mediaError || 'No photos or videos found on the camera.'"></p>
-    </div>
+    <section class="card" x-show="!canReachFiles()">
+      <h2>Connect your GoPro to see what is on it</h2>
+      <p class="muted">A USB cable and home Wi&#8209;Fi both work, also while the webcam is turned off. Bluetooth alone is too slow for pictures, but it can put the camera back on your Wi&#8209;Fi if that was set up before.</p>
+      <p class="muted" x-show="bleStatus" x-text="bleStatus" role="status"></p>
+      <button class="btn primary wide" x-show="wireless.available" @click="bleAutoConnect()" :disabled="bleConnecting" x-text="bleConnecting ? 'Connecting…' : 'Connect with Bluetooth'"></button>
+    </section>
+    <section class="card" x-show="canReachFiles() && mediaFiles.length === 0">
+      <p x-text="mediaLoading ? 'Reading the memory card…' : mediaError || 'No photos or videos on the camera yet.'"></p>
+    </section>
 
     <div class="media-grid">
       <template x-for="file in mediaFiles" :key="file.path">
         <button class="media-tile" @click="openFile(file)" :aria-label="(file.video ? 'Play ' : 'Show ') + file.filename">
           <img :src="mediaUrl('thumbnail', file.path, file.created)" alt="" @error="$el.style.visibility='hidden'" loading="lazy">
-          <span class="media-kind" x-text="file.video ? '▶ Video' : file.members.length ? file.members.length + ' photos' : 'Photo'"></span>
-          <span class="media-name" x-text="file.filename"></span>
-          <span class="muted" x-text="(file.created ? cameraDate(file.created) + ' · ' : '') + formatFileSize(file.size)"></span>
+          <span class="media-kind" x-text="file.video ? 'Video' : file.members.length ? file.members.length + ' photos' : 'Photo'"></span>
+          <span x-text="file.filename"></span>
+          <span class="muted nums" x-text="(file.created ? cameraDate(file.created, true) + ' · ' : '') + formatFileSize(file.size)"></span>
         </button>
       </template>
     </div>
-
-    <template x-if="selectedMedia">
-      <div class="preview-modal" @click.self="closeFile()" role="dialog" aria-modal="true" :aria-label="selectedMedia.filename">
-        <button class="preview-close" @click="closeFile()" aria-label="Close">&times;</button>
-        <div class="media-view">
-          <template x-if="selectedMedia.video && !viewer.failed">
-            <video :src="viewer.src" controls autoplay playsinline @error="viewerFailed()"></video>
-          </template>
-          <template x-if="!selectedMedia.video && !viewer.failed">
-            <img :src="viewer.src" :alt="selectedMedia.filename" @error="viewerFailed()">
-          </template>
-          <p x-show="viewer.failed">This file cannot be shown here. Download it to open it.</p>
-          <p class="muted" x-show="viewer.small && !viewer.failed" x-text="selectedMedia.video ? 'This is the small version the camera keeps, so that it plays smoothly. The download is the original.' : 'Reduced size. The download is the original.'"></p>
-          <div class="actions" style="justify-content:center;">
-            <button class="btn" @click="stepFile(-1)" :disabled="!nextFile(-1)">Previous</button>
-            <strong x-text="(viewer.path || selectedMedia.path).split('/').pop()"></strong>
-            <button class="btn" @click="stepFile(1)" :disabled="!nextFile(1)">Next</button>
-            <a class="btn primary" :href="mediaUrl('download', viewer.path || selectedMedia.path)">Download</a>
-            <button class="btn" x-show="!selectedMedia.members.length" @click="deleteMedia(selectedMedia.path)" style="color:var(--gp-red);">Delete</button>
-          </div>
-        </div>
-      </div>
-    </template>
   </div>
 
-</div><!-- /.main-area -->
+</main>
 
-<!-- ══════════════ LIVE PREVIEW MODAL ══════════════ -->
-<template x-if="showPreview">
-  <div class="preview-modal" @click.self="closePreview()">
-    <button class="preview-close" @click="closePreview()">&times;</button>
-    <!-- Live frame: the actual image being sent to your webcam apps -->
-    <div x-show="!previewError" style="text-align:center;">
-      <img x-ref="previewImg" alt="Live webcam feed"
-        style="max-width:90vw;max-height:80vh;border-radius:12px;border:2px solid var(--gp-border);background:#000;">
-      <p style="margin-top:10px;font-size:0.8rem;color:var(--gp-muted);">
-        This is exactly what Zoom, Teams, OBS and other apps are seeing right now.
-      </p>
-    </div>
-    <!-- Fallback when there is no live frame yet -->
-    <div x-show="previewError" style="text-align:center;color:var(--gp-muted);max-width:340px;">
-      <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="opacity:0.4;"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-      <p style="margin-top:12px;font-size:0.9rem;color:var(--gp-text);" x-text="previewError"></p>
-      <p style="margin-top:6px;font-size:0.82rem;">
-        Make sure your GoPro is on and connected.
-      </p>
+<!-- ══════════════ ONE PHOTO OR VIDEO ══════════════ -->
+<template x-if="selectedMedia">
+  <div class="overlay" @click.self="closeFile()" role="dialog" aria-modal="true" :aria-label="selectedMedia.filename">
+    <button class="close" @click="closeFile()" aria-label="Close">&times;</button>
+    <div class="viewer">
+      <template x-if="selectedMedia.video && !viewer.failed">
+        <video :src="viewer.src" controls autoplay playsinline @error="viewerFailed()"></video>
+      </template>
+      <template x-if="!selectedMedia.video && !viewer.failed">
+        <img :src="viewer.src" :alt="selectedMedia.filename" @error="viewerFailed()">
+      </template>
+      <h2 x-text="(viewer.path || selectedMedia.path).split('/').pop()"></h2>
+      <p class="muted nums" x-show="selectedMedia.created" x-text="cameraDate(selectedMedia.created)"></p>
+      <p x-show="viewer.failed">This file cannot be shown here. Download it to open it.</p>
+      <p class="muted" x-show="viewer.small && !viewer.failed" x-text="selectedMedia.video ? 'This is the small version the camera keeps, so that it plays smoothly. The download is the original.' : 'Reduced size. The download is the original.'"></p>
+      <div class="viewer-bar">
+        <button class="btn" data-off @click="stepFile(-1)" :disabled="!nextFile(-1)">Previous</button>
+        <button class="btn" data-off @click="stepFile(1)" :disabled="!nextFile(1)">Next</button>
+        <a class="btn primary" :href="mediaUrl('download', viewer.path || selectedMedia.path)">Download</a>
+        <button class="btn danger" data-off :disabled="selectedMedia.members.length > 0" @click="deleteMedia(selectedMedia.path)" :title="selectedMedia.members.length ? 'Photos of a burst cannot be deleted here' : ''">Delete</button>
+      </div>
     </div>
   </div>
 </template>
 
-<!-- ══════════════ COHN WIZARD MODAL ══════════════ -->
+<!-- ══════════════ LARGE LIVE PREVIEW ══════════════ -->
+<template x-if="showPreview">
+  <div class="overlay" @click.self="closePreview()" role="dialog" aria-modal="true" aria-label="Large live preview">
+    <button class="close" @click="closePreview()" aria-label="Close">&times;</button>
+    <div class="viewer">
+      <img x-ref="previewImg" x-show="!previewError" alt="The live picture">
+      <p class="muted" x-show="!previewError">Zoom, Teams, OBS and other apps see exactly this.</p>
+      <h2 x-show="previewError" x-text="previewError"></h2>
+      <p class="muted" x-show="previewError">Make sure your GoPro is on and connected.</p>
+    </div>
+  </div>
+</template>
+
+<!-- ══════════════ WI-FI SETUP ══════════════ -->
 <template x-if="wizard.show">
-  <div class="wizard-backdrop" @click.self="wizardClose()">
-    <div class="wizard-modal">
-
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-        <h3 style="margin:0;">Wi&#8209;Fi setup</h3>
-        <button class="btn btn-sm" @click="wizardClose()" style="border:none;font-size:1.2rem;padding:2px 8px;">&times;</button>
-      </div>
-
+  <div class="overlay" @click.self="wizardClose()" role="dialog" aria-modal="true" aria-label="Wi-Fi setup">
+    <div class="dialog">
+      <div class="dialog-head"><h1>Wi&#8209;Fi setup</h1><button class="close" @click="wizardClose()" aria-label="Close">&times;</button></div>
       <div class="wizard-progress">
-        <template x-for="s in 4">
-          <div class="step" :class="{ done: wizard.step > s, active: wizard.step === s, error: wizard.step === s && wizard.error }"></div>
+        <template x-for="(name, i) in ['Search', 'Camera', 'Wi‑Fi', 'Check']" :key="name">
+          <span :class="{ done: wizard.step > i + 1, active: wizard.step === i + 1 && !wizard.error, error: wizard.step === i + 1 && wizard.error }" x-text="name"></span>
         </template>
       </div>
 
-      <div class="wizard-step-labels">
-        <span class="step-label" :class="{ active: wizard.step === 1, done: wizard.step > 1 }">1. Scan</span>
-        <span class="step-label" :class="{ active: wizard.step === 2, done: wizard.step > 2 }">2. Select</span>
-        <span class="step-label" :class="{ active: wizard.step === 3, done: wizard.step > 3 }">3. Wi&#8209;Fi</span>
-        <span class="step-label" :class="{ active: wizard.step === 4, done: wizard.step > 4 }">4. Confirm</span>
-      </div>
-
-      <!-- Step 1: BLE Scan -->
-      <div x-show="wizard.step === 1">
-        <p style="margin-bottom:12px;font-size:0.88rem;color:var(--gp-muted);">Scan for GoPro cameras via Bluetooth. Ensure your camera is powered on.</p>
-        <div style="display:flex;gap:8px;margin-bottom:12px;align-items:end;">
-          <div class="form-group" style="flex:1;margin-bottom:0;">
-            <label>Scan timeout</label>
-            <select x-model="wizard.scan_timeout">
+      <!-- Step 1: search -->
+      <div class="stack" x-show="wizard.step === 1">
+        <p class="muted">Turn the camera on and keep it near this PC.</p>
+        <div class="grid-2">
+          <div>
+            <label for="scanTime">Search for</label>
+            <select id="scanTime" x-model="wizard.scan_timeout">
               <option value="10">10 seconds</option>
               <option value="20">20 seconds</option>
               <option value="30" selected>30 seconds</option>
             </select>
           </div>
-          <button class="btn primary" @click="wizardScan()" :disabled="wizard.scanning" style="white-space:nowrap;">
-            <span x-show="wizard.scanning" class="wizard-spinner"></span>
-            <span x-text="wizard.scanning ? 'Scanning...' : 'Scan'"></span>
+          <div style="align-self:end">
+            <button class="btn primary wide" @click="wizardScan()" :disabled="wizard.scanning">
+              <span x-show="wizard.scanning" class="spinner"></span>
+              <span x-text="wizard.scanning ? 'Searching…' : 'Search'"></span>
+            </button>
+          </div>
+        </div>
+        <div x-show="wizard.error" class="error-note" x-text="wizard.error"></div>
+        <div x-show="wizard.scan_done && wizard.cameras.length === 0 && !wizard.error" class="error-note">
+          No GoPro found. Check that the camera is on and that Bluetooth is on in this PC.
+        </div>
+        <template x-for="cam in wizard.cameras" :key="cam.address">
+          <button class="pick" @click="wizardSelectCamera(cam)" :aria-pressed="!!wizard.selected && wizard.selected.address === cam.address">
+            <span x-text="cam.name"></span>
+            <span class="muted" x-text="cam.rssi > -60 ? 'Strong signal' : cam.rssi > -80 ? 'Fair signal' : 'Weak signal'"></span>
           </button>
-        </div>
-        <div x-show="wizard.error" class="wizard-error" x-text="wizard.error"></div>
-        <div x-show="wizard.cameras.length > 0">
-          <p style="font-size:0.78rem;color:var(--gp-muted);" x-text="'Found ' + wizard.cameras.length + ' camera(s)'"></p>
-          <ul class="wizard-camera-list">
-            <template x-for="cam in wizard.cameras" :key="cam.address">
-              <li @click="wizardSelectCamera(cam)" :class="{ selected: wizard.selected && wizard.selected.address === cam.address }">
-                <div>
-                  <span class="cam-name" x-text="cam.name"></span><br>
-                  <small style="color:var(--gp-muted);" x-text="cam.address"></small>
-                </div>
-                <div style="text-align:right;">
-                  <span class="cam-rssi" x-text="cam.rssi + ' dBm'"></span>
-                  <div class="cam-rssi-bar">
-                    <div class="cam-rssi-fill" :style="'width:' + Math.max(0, Math.min(100, (cam.rssi + 100) * 1.5)) + '%;background:' + (cam.rssi > -60 ? 'var(--gp-green)' : cam.rssi > -80 ? 'var(--gp-yellow)' : 'var(--gp-red)')"></div>
-                  </div>
-                </div>
-              </li>
-            </template>
-          </ul>
-        </div>
-        <div x-show="wizard.scan_done && wizard.cameras.length === 0 && !wizard.error" class="wizard-error">
-          No GoPro cameras found. Ensure the camera is on and Bluetooth is enabled.
-        </div>
-        <button x-show="wizard.selected" class="btn primary" @click="wizardConfirmSelect()" style="margin-top:8px;">
-          Continue with <span x-text="wizard.selected ? wizard.selected.name : ''"></span> &rarr;
-        </button>
+        </template>
+        <button x-show="wizard.selected" class="btn primary wide" @click="wizardConfirmSelect()"
+                x-text="'Continue with ' + (wizard.selected ? wizard.selected.name : '')"></button>
       </div>
 
-      <!-- Step 2: Confirm Selection -->
-      <div x-show="wizard.step === 2">
-        <p style="font-size:0.88rem;">Camera selected:</p>
-        <div style="background:var(--gp-surface);border:1px solid var(--gp-border);border-radius:8px;padding:14px;margin:10px 0;">
-          <div style="font-weight:600;font-size:1.05rem;" x-text="wizard.selected ? wizard.selected.name : '--'"></div>
-          <div style="color:var(--gp-muted);font-size:0.82rem;margin-top:4px;" x-text="wizard.selected ? wizard.selected.address : ''"></div>
-        </div>
-        <div x-show="wizard.error" class="wizard-error" x-text="wizard.error"></div>
-        <p style="font-size:0.82rem;color:var(--gp-muted);">Next: your home Wi&#8209;Fi name and password.</p>
-        <div style="display:flex;gap:8px;">
-          <button class="btn" @click="wizard.step = 1; wizard.error = '';">&larr; Back</button>
-          <button class="btn primary" @click="wizard.step = 3; wizard.error = '';">Continue &rarr;</button>
+      <!-- Step 2: confirm the camera -->
+      <div class="stack" x-show="wizard.step === 2">
+        <p>Set up <strong x-text="wizard.selected ? wizard.selected.name : ''"></strong>? Next, enter your home Wi&#8209;Fi name and password.</p>
+        <div x-show="wizard.error" class="error-note" x-text="wizard.error"></div>
+        <div class="equal">
+          <button class="btn" @click="wizard.step = 1; wizard.error = '';">Back</button>
+          <button class="btn primary" @click="wizard.step = 3; wizard.error = '';">Continue</button>
         </div>
       </div>
 
-      <!-- Step 3: WiFi + Provisioning -->
+      <!-- Step 3: Wi-Fi -->
       <div x-show="wizard.step === 3">
-        <div x-show="!wizard.provisioning && wizard.phase !== 'complete' && wizard.phase !== 'failed'">
-          <p style="font-size:0.88rem;color:var(--gp-muted);margin-bottom:12px;">Enter the Wi&#8209;Fi network this PC uses.</p>
-          <div class="form-group">
-            <label>WiFi Network (SSID)</label>
-            <input type="text" x-model="wizard.wifi_ssid" placeholder="Your network name" :disabled="wizard.provisioning" autocomplete="off">
+        <div class="stack" x-show="!wizard.provisioning && wizard.phase !== 'complete' && wizard.phase !== 'failed'">
+          <p class="muted">Enter the Wi&#8209;Fi network this PC uses.</p>
+          <div>
+            <label for="wifiName">Wi&#8209;Fi name</label>
+            <input id="wifiName" type="text" x-model="wizard.wifi_ssid" :disabled="wizard.provisioning" autocomplete="off">
           </div>
-          <div class="form-group">
-            <label>WiFi Password</label>
-            <div style="position:relative;">
-              <input :type="wizard.show_pass ? 'text' : 'password'" x-model="wizard.wifi_pass" placeholder="Network password" :disabled="wizard.provisioning" autocomplete="off" style="padding-right:60px;">
-              <button type="button" class="btn btn-sm" @click="wizard.show_pass = !wizard.show_pass" style="position:absolute;right:4px;top:50%;transform:translateY(-50%);border:none;" x-text="wizard.show_pass ? 'Hide' : 'Show'"></button>
+          <div>
+            <label for="wifiPass">Wi&#8209;Fi password</label>
+            <div style="display:grid;grid-template-columns:1fr 90px;gap:8px">
+              <input id="wifiPass" class="box" :type="wizard.show_pass ? 'text' : 'password'" x-model="wizard.wifi_pass" :disabled="wizard.provisioning" autocomplete="off">
+              <button type="button" class="btn" @click="wizard.show_pass = !wizard.show_pass" x-text="wizard.show_pass ? 'Hide' : 'Show'"></button>
             </div>
           </div>
-          <div x-show="wizard.error" class="wizard-error" x-text="wizard.error"></div>
-          <div style="display:flex;gap:8px;">
-            <button class="btn" @click="wizard.step = 2; wizard.error = '';">&larr; Back</button>
-            <button class="btn primary" @click="wizardProvision()" :disabled="!wizard.wifi_ssid || !wizard.wifi_pass">Connect the camera</button>
+          <div x-show="wizard.error" class="error-note" x-text="wizard.error"></div>
+          <div class="equal">
+            <button class="btn" @click="wizard.step = 2; wizard.error = '';">Back</button>
+            <button class="btn primary" data-off @click="wizardProvision()" :disabled="!wizard.wifi_ssid || !wizard.wifi_pass">Connect the camera</button>
           </div>
         </div>
-        <div x-show="wizard.provisioning">
-          <p style="font-weight:600;"><span class="wizard-spinner"></span>Setting up the camera…</p>
-          <div class="wizard-provision-progress">
-            <div class="fill" :style="'width:' + wizard.progress_pct + '%'"></div>
-          </div>
-          <div class="wizard-status-msg" x-text="wizard.status_msg || 'Starting...'"></div>
-          <div style="font-size:0.72rem;color:var(--gp-muted);margin-top:6px;">
-            <span x-text="'Camera: ' + (wizard.selected ? wizard.selected.name : '--')"></span> |
-            <span x-text="'WiFi: ' + wizard.wifi_ssid"></span> |
-            <span x-text="'Elapsed: ' + wizard.elapsed_s + 's'"></span>
-          </div>
-          <button class="btn btn-sm" @click="wizardCancel()" style="margin-top:12px;">Cancel</button>
+        <div class="stack" x-show="wizard.provisioning">
+          <h2>Setting up the camera</h2>
+          <progress :value="wizard.progress_pct" max="100"></progress>
+          <p role="status" x-text="wizard.status_msg || 'Starting…'"></p>
+          <p class="muted nums" x-text="(wizard.selected ? wizard.selected.name : 'GoPro') + ' · ' + wizard.wifi_ssid + ' · ' + wizard.elapsed_s + ' s'"></p>
+          <button class="btn wide" @click="wizardCancel()">Cancel</button>
         </div>
-        <div x-show="!wizard.provisioning && wizard.phase === 'failed'">
-          <div class="wizard-error"><strong>Setup failed</strong><br><span x-text="wizard.error || 'Unknown error.'"></span></div>
-          <div style="display:flex;gap:8px;margin-top:10px;">
-            <button class="btn" @click="wizardResetProvision()">&larr; Try Again</button>
+        <div class="stack" x-show="!wizard.provisioning && wizard.phase === 'failed'">
+          <div class="error-note"><strong>The setup did not finish.</strong> <span x-text="wizard.error || 'The reason is unknown.'"></span></div>
+          <div class="equal">
             <button class="btn" @click="wizardClose()">Close</button>
+            <button class="btn primary" @click="wizardResetProvision()">Try again</button>
           </div>
-        </div>
-        <div x-show="!wizard.provisioning && wizard.phase === 'complete'">
-          <div class="wizard-success">Setup complete. Checking the connection…</div>
         </div>
       </div>
 
-      <!-- Step 4: Confirmation -->
+      <!-- Step 4: check -->
       <div x-show="wizard.step === 4">
-        <div x-show="wizard.confirming">
-          <p><span class="wizard-spinner"></span> Checking the connection…</p>
+        <p x-show="wizard.confirming"><span class="spinner"></span> Checking the connection…</p>
+        <div class="stack" x-show="!wizard.confirming && wizard.confirmed">
+          <p>Your GoPro is on your home Wi&#8209;Fi.</p>
+          <dl class="facts nums">
+            <dt>Camera</dt><dd x-text="wizard.confirm_data.camera_name || wizard.selected?.name || '–'"></dd>
+            <dt>Address</dt><dd x-text="wizard.confirm_data.camera_ip || '–'"></dd>
+            <dt>User name</dt><dd x-text="wizard.confirm_data.cohn_username || '–'"></dd>
+            <dt>Serial number</dt><dd x-text="wizard.confirm_data.camera_serial || '–'"></dd>
+          </dl>
+          <button class="btn primary wide" @click="wizardClose()">Done</button>
         </div>
-        <div x-show="!wizard.confirming && wizard.confirmed">
-          <div class="wizard-success">
-            <strong>Wi&#8209;Fi setup complete</strong>
-            <div class="detail">Your GoPro is reachable over your home network.</div>
-          </div>
-          <div style="background:var(--gp-surface);border:1px solid var(--gp-border);border-radius:8px;padding:14px;margin:10px 0;">
-            <div style="display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:0.82rem;">
-              <span style="color:var(--gp-muted);">Camera:</span>
-              <span x-text="wizard.confirm_data.camera_name || wizard.selected?.name || '--'"></span>
-              <span style="color:var(--gp-muted);">IP Address:</span>
-              <span style="font-family:monospace;" x-text="wizard.confirm_data.camera_ip || '--'"></span>
-              <span style="color:var(--gp-muted);">User name:</span>
-              <span style="font-family:monospace;" x-text="wizard.confirm_data.cohn_username || '--'"></span>
-              <span style="color:var(--gp-muted);">Serial:</span>
-              <span style="font-family:monospace;" x-text="wizard.confirm_data.camera_serial || '--'"></span>
-            </div>
-          </div>
-          <button class="btn primary" @click="wizardClose()">Done</button>
-        </div>
-        <div x-show="!wizard.confirming && !wizard.confirmed && wizard.error">
-          <div class="wizard-error"><strong>The check failed</strong><br><span x-text="wizard.error"></span></div>
-          <div style="display:flex;gap:8px;margin-top:10px;">
-            <button class="btn" @click="wizardConfirm()">Retry</button>
-            <button class="btn" @click="wizardResetProvision()">Set up again</button>
+        <div class="stack" x-show="!wizard.confirming && !wizard.confirmed && wizard.error">
+          <div class="error-note"><strong>The check failed.</strong> <span x-text="wizard.error"></span></div>
+          <div class="equal">
             <button class="btn" @click="wizardClose()">Close</button>
+            <button class="btn" @click="wizardResetProvision()">Set up again</button>
+            <button class="btn primary" @click="wizardConfirm()">Check again</button>
           </div>
         </div>
       </div>
-
     </div>
   </div>
 </template>
 
-<!-- ══════════════ TOAST NOTIFICATIONS ══════════════ -->
-<div class="toast-container">
-  <template x-for="t in toasts" :key="t.id">
-    <div class="toast" :class="t.type">
-      <span x-text="t.icon" style="font-size:0.9rem;flex-shrink:0;"></span>
-      <span x-text="t.message"></span>
-    </div>
-  </template>
-</div>
-
-<!-- ══════════════ KEYBOARD SHORTCUTS OVERLAY ══════════════ -->
+<!-- ══════════════ KEYBOARD SHORTCUTS ══════════════ -->
 <template x-if="showShortcuts">
-  <div class="kbd-overlay" @click.self="showShortcuts = false" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
-    <div class="kbd-panel">
-      <h3>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.55;flex-shrink:0;"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M10 13h4"/></svg>
-        Keyboard Shortcuts
-      </h3>
-
-      <template x-for="a in shortcutList" :key="a.id">
-        <div class="kbd-row" x-show="keyFor(a.id)">
-          <div class="k-desc" x-text="a.label"></div>
-          <div class="kbd-keys"><kbd class="wide" x-text="keyLabel(a.id)"></kbd></div>
-        </div>
-      </template>
-      <div class="kbd-row">
-        <div class="k-desc">Close a window</div>
-        <div class="kbd-keys"><kbd class="wide">Esc</kbd></div>
+  <div class="overlay" @click.self="showShortcuts = false" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+    <div class="dialog" style="gap:14px">
+      <h1>Keyboard shortcuts</h1>
+      <div class="rows">
+        <template x-for="a in shortcutList" :key="a.id">
+          <div class="row" style="min-height:42px;padding:5px 0;grid-template-columns:1fr auto" x-show="keyFor(a.id)"><span x-text="a.label"></span><kbd x-text="keyLabel(a.id)"></kbd></div>
+        </template>
+        <div class="row" style="min-height:42px;padding:5px 0;grid-template-columns:1fr auto"><span>Close a window</span><kbd>Esc</kbd></div>
       </div>
-
-      <div class="kbd-panel-footer">
-        <button class="btn btn-sm" @click="showShortcuts = false; page = 'settings'; $nextTick(function () { document.getElementById('shortcut-settings').scrollIntoView(); })">Change keys</button>
-        <button class="btn btn-sm" @click="showShortcuts = false">Close</button>
+      <div class="equal">
+        <button class="btn" @click="showShortcuts = false; page = 'settings'; $nextTick(function () { document.getElementById('shortcut-settings').scrollIntoView(); })">Change keys</button>
+        <button class="btn primary" @click="showShortcuts = false">Close</button>
       </div>
     </div>
   </div>
 </template>
+
+<div class="toasts" role="status">
+  <template x-for="t in toasts" :key="t.id"><div class="toast" :class="t.type" x-text="t.message"></div></template>
+</div>
 
 <!-- ── Bundled Alpine.js (local, no CDN) ── -->
 <script defer src="/static/alpine.min.js"></script>
@@ -1588,7 +1094,7 @@ class MiniChart {
     opts = opts || {};
     this.canvas = canvas;
     this.color = opts.color || '#22c55e';
-    this.maxPoints = opts.maxPoints || 1800;
+    this.maxPoints = opts.maxPoints || 120;
     this.data = [];
     this.min = opts.min != null ? opts.min : 0;
     this.max = opts.max != null ? opts.max : 100;
@@ -1624,12 +1130,12 @@ class MiniChart {
     var W = this.canvas.width, H = this.canvas.height;
     var dpr = devicePixelRatio;
     ctx.clearRect(0, 0, W, H);
-    ctx.strokeStyle = '#1e2028'; ctx.lineWidth = 1 * dpr;
+    ctx.strokeStyle = '#333333'; ctx.lineWidth = 1 * dpr;
     for (var g = 0; g < 5; g++) { var gy = (H / 5) * g; ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke(); }
-    ctx.fillStyle = '#4b5563'; ctx.font = (10 * dpr) + 'px sans-serif';
-    for (var j = 0; j <= 4; j++) {
+    ctx.fillStyle = '#b8b8b8'; ctx.font = (10 * dpr) + 'px sans-serif';
+    for (var j = 0; j <= 4; j += 2) {
       var val = this.max - (this.max - this.min) * (j / 4);
-      ctx.fillText(val.toFixed(1), 4 * dpr, (H / 4) * j + 12 * dpr);
+      ctx.fillText(val.toFixed(1), 8 * dpr, j === 4 ? H - 8 * dpr : (H / 4) * j + (j ? 4 : 16) * dpr);
     }
     if (this.data.length < 2) return;
     var padTop = 20 * dpr, padBot = 10 * dpr, plotH = H - padTop - padBot;
@@ -1685,6 +1191,7 @@ function dashboard() {
   return {
     // ── Navigation ──
     page: 'home',
+    advanced: false,          // Basic view leaves out everything marked "adv"
     showPreview: false,
     showShortcuts: false,
     shortcutKeys: {},         // keys the user changed, by action
@@ -1695,11 +1202,12 @@ function dashboard() {
       { id: 'media', label: 'Go to Photos and videos', key: 'm' },
       { id: 'setup', label: 'Go to Wi‑Fi and Bluetooth', key: 'u' },
       { id: 'settings', label: 'Go to Settings', key: 's' },
-      { id: 'diagnostics', label: 'Go to Advanced', key: 'd' },
-      { id: 'preview', label: 'Open or close the large live preview', key: 'l' },
+      { id: 'diagnostics', label: 'Go to Diagnostics', key: 'd' },
+      { id: 'preview', label: 'Large live preview', key: 'l' },
       { id: 'pause', label: 'Pause or resume the picture', key: 'p' },
-      { id: 'hide', label: 'Hide or show the picture in other apps', key: 'v' },
+      { id: 'hide', label: 'Hide or show the picture', key: 'v' },
       { id: 'reconnect', label: 'Reconnect the camera', key: 'r' },
+      { id: 'view', label: 'Switch between Basic and Advanced', key: 'a' },
       { id: 'help', label: 'Show or hide this list', key: '?' },
     ],
     _previewTimer: null,      // interval handle for live-preview frame refresh
@@ -1803,13 +1311,13 @@ function dashboard() {
       var self = this;
       this.$nextTick(function () {
         if (self.$refs.chartDecode) {
-          self._charts.decode = new MiniChart(self.$refs.chartDecode, { color: '#eab308', autoScale: true, min: 0, max: 50 });
+          self._charts.decode = new MiniChart(self.$refs.chartDecode, { color: '#f3f3f3', autoScale: true, min: 0, max: 50 });
         }
         if (self.$refs.chartFps) {
-          self._charts.fps = new MiniChart(self.$refs.chartFps, { color: '#22c55e', autoScale: true, min: 0, max: 60 });
+          self._charts.fps = new MiniChart(self.$refs.chartFps, { color: '#f3f3f3', autoScale: true, min: 0, max: 60 });
         }
         if (self.$refs.chartJitter) {
-          self._charts.jitter = new MiniChart(self.$refs.chartJitter, { color: '#06b6d4', autoScale: true, min: 0, max: 20 });
+          self._charts.jitter = new MiniChart(self.$refs.chartJitter, { color: '#f3f3f3', autoScale: true, min: 0, max: 20 });
         }
       });
       this._connectSSE();
@@ -1818,7 +1326,8 @@ function dashboard() {
       this.loadDriver();
       setInterval(function () { self.refreshCameraState(); }, 5000);
       setInterval(function () { self._updateUptime(); }, 1000);
-      setInterval(function () { self._refreshLive(); }, 200);
+      setInterval(function () { self._refreshLive(); }, 66);
+      this.$watch('page', function () { window.scrollTo(0, 0); });
     },
 
     // The connection came up or went away
@@ -1909,7 +1418,16 @@ function dashboard() {
     },
     fovChoices() { return this.supported.fovs.length ? this.supported.fovs : ['wide', 'linear', 'narrow', 'superview']; },
     resolutionLabel(r) { return r.split('@')[0]; },
-    fovLabel(f) { return { wide: 'Wide', linear: 'Linear (no fisheye)', narrow: 'Narrow', superview: 'SuperView' }[f] || f; },
+    fovLabel(f) { return { wide: 'Wide', linear: 'Linear', narrow: 'Narrow', superview: 'SuperView' }[f] || f; },
+    fovHint(f) { return { wide: 'The usual GoPro look', linear: 'Straight lines stay straight', narrow: 'Closer to you, less of the room', superview: 'As much of the room as possible' }[f] || ''; },
+    // The angle the camera sees, from above. Linear has a flat front: no fisheye.
+    fovShape(f) {
+      var half = ({ superview: 62, wide: 50, linear: 40, narrow: 24 }[f] || 45) * Math.PI / 180;
+      var x = 21 * Math.sin(half), y = 23 - 21 * Math.cos(half);
+      var front = f === 'linear' ? 'L' : 'A21 21 0 0 1 ';
+      return 'M20 23L' + (20 - x).toFixed(1) + ' ' + y.toFixed(1) + front + (20 + x).toFixed(1) + ' ' + y.toFixed(1) + 'Z';
+    },
+    sizeNote(r) { return this.isHeavy(r) ? 'May lag' : { '1080p': 'Full HD', '720p': 'HD', '480p': 'Small' }[this.resolutionLabel(r)] || ''; },
     isHeavy(r) {
       var m = /^([\d.]+)\s*(k?)/i.exec(r || '');
       return !!m && (m[2] ? parseFloat(m[1]) >= 2 : parseFloat(m[1]) > 1080);
@@ -2021,16 +1539,30 @@ function dashboard() {
           if (s.debug_logging !== undefined) self.settings.debug_logging = s.debug_logging;
           self.settings.auto_start = s.auto_start === true;
           self.shortcutKeys = s.shortcuts || {};
+          self.advanced = s.advanced_view === true;
         }
       }).catch(function () {});
+    },
+
+    // ── Basic or Advanced ──
+    setView(advanced) {
+      var self = this;
+      if (advanced === this.advanced) return;
+      function change() {
+        self.advanced = advanced;
+        if (!advanced && self.page === 'diagnostics') self.page = 'home';
+        return new Promise(function (done) { queueMicrotask(done); });  // Alpine has redrawn by then
+      }
+      if (document.startViewTransition && !document.hidden) document.startViewTransition(change).ready.catch(function () {});
+      else change();
+      apiPost('/api/settings', { advanced_view: advanced }).catch(function () {});
     },
 
     // ── Toast notification helper ──
     _toast(message, type, duration) {
       var self = this;
       var id = ++this._toastId;
-      var icons = { success: '✓', error: '✕', info: 'ℹ' };
-      this.toasts.push({ id: id, message: message, type: type || 'info', icon: icons[type] || 'ℹ' });
+      this.toasts.push({ id: id, message: message, type: type || 'info' });
       setTimeout(function () {
         self.toasts = self.toasts.filter(function (t) { return t.id !== id; });
       }, duration || 3000);
@@ -2077,7 +1609,8 @@ function dashboard() {
         media: function () { self.openMedia(); },
         setup: function () { self.page = 'setup'; },
         settings: function () { self.page = 'settings'; },
-        diagnostics: function () { self.page = 'diagnostics'; },
+        diagnostics: function () { if (!self.advanced) self.setView(true); self.page = 'diagnostics'; },
+        view: function () { self.setView(!self.advanced); },
         preview: function () { if (self.showPreview) self.closePreview(); else self.openPreview(); },
         pause: function () { self.togglePause(); },
         hide: function () { self.toggleVisibility(); },
@@ -2158,8 +1691,7 @@ function dashboard() {
       this.$nextTick(function () {
         self._refreshPreviewFrame();
         if (self._previewTimer) clearInterval(self._previewTimer);
-        // ~5 fps snapshot refresh — smooth enough to confirm the feed, light on CPU.
-        self._previewTimer = setInterval(function () { self._refreshPreviewFrame(); }, 200);
+        self._previewTimer = setInterval(function () { self._refreshPreviewFrame(); }, 66);
       });
     },
     closePreview() {
@@ -2209,7 +1741,7 @@ function dashboard() {
         self.camState.mode = self.groupName(s.current_preset_group);
         self.activeGroup = s.current_preset_group || 0;
         var spaceKb = s.remaining_space_kb || 0;
-        self.camState.remainingSpaceGb = spaceKb > 0 ? (spaceKb / 1048576).toFixed(1) + ' GB' : '--';
+        self.camState.remainingSpaceGb = spaceKb > 0 ? (spaceKb / 1048576).toFixed(1) + ' GB' : '–';
         self.diagRawSettings = d.settings || {};
       }).catch(function () {});
     },
@@ -2292,7 +1824,7 @@ function dashboard() {
       }).catch(function () { self._toast('Could not wake the camera', 'error'); });
     },
     formatDuration(s) {
-      if (!s || s < 0) return '--';
+      if (!s || s < 0) return '–';
       var h = Math.floor(s / 3600);
       var m = Math.floor((s % 3600) / 60);
       var sec = s % 60;
@@ -2359,8 +1891,8 @@ function dashboard() {
       return '/api/media/' + kind + '?path=' + encodeURIComponent(path) + '&token=' + encodeURIComponent(this._token) + (version ? '&v=' + version : '');
     },
     // The camera stores its local time as if it were UTC
-    cameraDate(seconds) {
-      return new Date(seconds * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
+    cameraDate(seconds, short) {
+      return new Date(seconds * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: short ? undefined : 'short', timeZone: 'UTC' });
     },
     loadMediaList() {
       var self = this;

@@ -507,7 +507,7 @@ class TestDashboardHTML:
         """Dashboard HTML should show connection state indicators."""
         resp = await client.get(f"/?token={auth_token}")
         content = resp.text
-        assert "status-dot" in content
+        assert "lamp" in content
         assert "status.state" in content
 
 

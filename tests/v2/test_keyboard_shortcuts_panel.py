@@ -92,6 +92,17 @@ def test_changing_a_key():
     }
 
 
+def test_basic_and_advanced_view():
+    out = run("""
+      out.first = d.advanced; press('a'); out.switched = d.advanced; out.saved = JSON.parse(posts.at(-1)[1]);
+      press('d'); out.page = d.page; press('a'); out.left = [d.advanced, d.page]; press('d'); out.back = [d.advanced, d.page];
+    """)
+    assert out == {
+        "first": False, "switched": True, "saved": {"advanced_view": True}, "page": "diagnostics",
+        "left": [False, "home"], "back": [True, "diagnostics"],
+    }
+
+
 def test_choices_come_from_the_camera():
     out = run("""
       out.before = d.resolutionChoices(); d.supported.resolutions = ['720p', '1080p', '4K@31'];

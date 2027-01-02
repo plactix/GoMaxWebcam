@@ -597,6 +597,8 @@ def create_app(
                 logging.DEBUG if cfg.logging.debug else logging.INFO)
         if "open_browser_on_start" in body:
             cfg.dashboard.open_browser_on_start = bool(body["open_browser_on_start"])
+        if "advanced_view" in body:
+            cfg.dashboard.advanced_view = bool(body["advanced_view"])
         if "auto_start" in body:
             cfg.dashboard.auto_start = bool(body["auto_start"])
         if isinstance(body.get("shortcuts"), dict):
@@ -634,6 +636,7 @@ def create_app(
                 "ble_wake_mode": cfg.transport.ble_wake_mode,
                 "debug_logging": cfg.logging.debug,
                 "auto_start": cfg.dashboard.auto_start,
+                "advanced_view": cfg.dashboard.advanced_view,
                 "shortcuts": dict(
                     item.split("=", 1) for item in cfg.dashboard.shortcuts
                     if isinstance(item, str) and "=" in item
