@@ -49,6 +49,11 @@ class FakeBluetoothGoPro:
         self.battery = 87
         self.asleep = False
         self.requests: list[tuple[int, ...]] = []
+        self.mistakes: list[str] = []   # Requests a camera would not understand
+        self.clock: bytes = b""
+        self.certificates_made = 0
+        self.pair_error: Exception | None = None
+        self.refuse_notify = False
         self.keep_alives = 0
         self.connections = 0
         self.is_connected = False
@@ -73,9 +78,12 @@ class FakeBluetoothGoPro:
         self._notify.clear()
 
     async def pair(self) -> None:
-        pass
+        if self.pair_error:
+            raise self.pair_error
 
     async def start_notify(self, uuid: str, callback: Any) -> None:
+        if self.refuse_notify:
+            raise OSError("insufficient authentication")
         self._notify[short(uuid)] = callback
 
     async def write_gatt_char(self, uuid: str, packet: bytes, response: bool = False) -> None:
@@ -92,7 +100,11 @@ class FakeBluetoothGoPro:
         self._parts[channel] = (size, data)
         assert len(data) <= size
         if len(data) == size:
-            self._handle(channel, bytes(data))
+            try:
+                self._handle(channel, bytes(data))
+            except Exception as e:
+                self.mistakes.append(f"{bytes(data).hex()}: {e!r}")  # The app may ignore the error
+                raise
 
     def _send(self, channel: str, message: bytes) -> None:
         """Answer after a moment, like a camera."""
@@ -141,6 +153,9 @@ class FakeBluetoothGoPro:
                 self.recording = bool(value) and self.mode != 1001  # A photo ends by itself
             else:
                 self.mode = value
+        elif command == 0x0F:
+            assert data[1] == 10 == len(data) - 2
+            self.clock = bytes(data[2:])
         elif command == 0x05:
             self.asleep = True
         elif command != 0x18:
@@ -180,8 +195,9 @@ class FakeBluetoothGoPro:
             assert request.bypass_eula_check
             self._join(reply, answer, request.ssid, request.password, NM.ResponseConnectNew)
         elif (feature, action) == (0xF1, 0x67):
-            cohn_pb2.RequestCreateCOHNCert.FromString(body)
+            assert cohn_pb2.RequestCreateCOHNCert.FromString(body).override
             self.provisioned = True
+            self.certificates_made += 1
             self._proto(reply, feature, answer, generic)
         elif (feature, action) == (0xF1, 0x65):
             assert cohn_pb2.RequestSetCOHNSetting.FromString(body).cohn_active

@@ -2645,7 +2645,6 @@ function dashboard() {
       if (!this.wizard.wifi_ssid || !this.wizard.wifi_pass) { this.wizard.error = 'WiFi SSID and password are required.'; return; }
       this.wizard.error = ''; this.wizard.provisioning = true; this.wizard.phase = 'provisioning';
       this.wizard.progress_pct = 0; this.wizard.status_msg = 'Starting...'; this.wizard.elapsed_s = 0;
-      this._wizardStartProgressSSE();
       apiPost('/api/wizard/provision', {
         wifi_ssid: this.wizard.wifi_ssid, wifi_password: this.wizard.wifi_pass,
         camera_address: this.wizard.selected ? this.wizard.selected.address : '',
@@ -2653,7 +2652,9 @@ function dashboard() {
       })
         .then(function (res) { return res.json(); })
         .then(function (data) {
-          if (!data.started) { self.wizard.error = data.error || 'Failed to start'; self.wizard.provisioning = false; self.wizard.phase = 'failed'; self._wizardStopProgressSSE(); }
+          if (!data.started) { self.wizard.error = data.error || 'Failed to start'; self.wizard.provisioning = false; self.wizard.phase = 'failed'; return; }
+          // Not earlier: until then the server still reports how the previous attempt ended
+          self._wizardStartProgressSSE();
         })
         .catch(function (e) { self.wizard.error = 'Request failed: ' + (e.message || e); self.wizard.provisioning = false; self.wizard.phase = 'failed'; self._wizardStopProgressSSE(); });
     },

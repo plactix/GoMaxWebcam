@@ -112,7 +112,8 @@ class BLEScanner:
                 await asyncio.sleep(1.0)
             except asyncio.TimeoutError:
                 pass
-            await scanner.stop()
+            finally:
+                await scanner.stop()
 
             for addr, (device, adv_data) in gopro_addrs.items():
                 gopro = self._make_discovered(device, adv_data)

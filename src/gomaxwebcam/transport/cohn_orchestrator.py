@@ -101,6 +101,7 @@ class COHNOrchestrator:
         self._start_time: float = 0.0
         self._provisioning_service: Any = None
         self._transport: Any = None  # COHNTransport
+        self._access_refused = False
 
     # ------------------------------------------------------------------
     # Public API
@@ -133,24 +134,32 @@ class COHNOrchestrator:
         self._start_time = time.monotonic()
 
         try:
-            credentials = await self._phase_provision(
-                wifi_ssid=wifi_ssid,
-                wifi_password=wifi_password,
-                camera_serial=camera_serial,
-                ble_mac=ble_mac,
-            )
+            transport = None
+            for renew in (False, True):
+                credentials = await self._phase_provision(
+                    wifi_ssid=wifi_ssid,
+                    wifi_password=wifi_password,
+                    camera_serial=camera_serial,
+                    ble_mac=ble_mac,
+                    renew=renew,
+                )
 
-            if credentials is None:
+                if credentials is None:
+                    if self._cancelled:
+                        return self._fail_cancelled()
+                    if self._status.phase != OrchestratorPhase.FAILED:
+                        self._fail("The setup failed")
+                    return None
+
                 if self._cancelled:
                     return self._fail_cancelled()
-                if self._status.phase != OrchestratorPhase.FAILED:
-                    self._fail("The setup failed")
-                return None
 
-            if self._cancelled:
-                return self._fail_cancelled()
+                self._access_refused = False
+                transport = await self._phase_cohn_connect(credentials, last=renew)
+                if transport is not None or not self._access_refused:
+                    break
+                log.info("The camera's existing access does not work, asking for a new one")
 
-            transport = await self._phase_cohn_connect(credentials)
             if transport is None:
                 if self._status.phase not in (OrchestratorPhase.FAILED, OrchestratorPhase.CANCELLED):
                     self._fail("Failed to connect via COHN")
@@ -258,6 +267,7 @@ class COHNOrchestrator:
 
     async def _phase_provision(
         self, wifi_ssid: str, wifi_password: str, camera_serial: str = "", ble_mac: str | None = None,
+        renew: bool = False,
     ) -> Any:
         """Set the camera up over Bluetooth. Returns COHNCredentials or None."""
         from gomaxwebcam.provisioning import (
@@ -289,17 +299,18 @@ class COHNOrchestrator:
         credentials = await service.provision(
             wifi_ssid=wifi_ssid, wifi_password=wifi_password, ble_address=ble_mac,
             camera_serial=camera_serial, on_progress=_on_progress,
-            provision_timeout=PROVISION_TIMEOUT_S,
+            provision_timeout=PROVISION_TIMEOUT_S, renew=renew,
         )
         if credentials is not None:
             self._status.camera_ip = credentials.ip_address
         return credentials
 
-    async def _phase_cohn_connect(self, credentials: Any) -> Any:
+    async def _phase_cohn_connect(self, credentials: Any, last: bool = True) -> Any:
         """Connect over Wi-Fi. Returns a connected COHNTransport or None.
 
         The camera announces its address a moment before it answers there, so
-        the first attempts may fail.
+        the first attempts may fail. Unless this is the last try, refused access
+        is not reported as a failure but left in _access_refused.
         """
         from gomaxwebcam.transport.cohn import COHNTransport
 
@@ -316,11 +327,16 @@ class COHNOrchestrator:
                 OrchestratorPhase.COHN_CONNECTING, 65 + 10 * (attempt - 1),
                 "Connecting to the camera over Wi\u2011Fi\u2026",
             )
-            if await transport.discover() and await transport.connect():
-                self._status.transport_state = "CONNECTED"
-                return transport
+            connected = await transport.discover() and await transport.connect()
             if self._cancelled:
                 break
+            if connected:
+                self._status.transport_state = "CONNECTED"
+                return transport
+            if transport.credentials_invalid is True and not last:
+                self._access_refused = True
+                await transport.disconnect()
+                return None
             if attempt < MAX_COHN_CONNECT_RETRIES:
                 await asyncio.sleep(RETRY_DELAY_S * attempt)
         await transport.disconnect()

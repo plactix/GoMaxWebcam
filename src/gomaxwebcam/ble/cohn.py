@@ -23,6 +23,7 @@ import logging
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from gomaxwebcam.ble.gatt_client import BluetoothError, GoProBLEClient
 from gomaxwebcam.ble.uuids import (
@@ -69,6 +70,7 @@ JOIN_ERRORS = {
 FLAG_CONFIGURED = 2         # EnumScanEntryFlags
 FLAG_UNSUPPORTED = 16
 PROVISIONED = 1             # EnumCOHNStatus
+SET_DATE_TIME = 0x0F          # With the time zone
 NETWORK_CONNECTED = 27      # EnumCOHNNetworkState
 
 ENTRIES_PER_REQUEST = 20
@@ -210,16 +212,19 @@ class COHNProvisioner:
         ssid: str,
         password: str,
         on_step: Callable[[str], None] = lambda step: None,
+        renew: bool = False,
     ) -> COHNCredentials:
-        """Join the network and return the credentials. on_step gets "wifi", then "certificate"."""
+        """Join the network and return the credentials. on_step gets "wifi", then "certificate".
+
+        renew replaces the camera's certificate and password, for when they stopped working.
+        """
         remember_secret(ssid)
         remember_secret(password)
-        await self.finish_pairing()
         if ssid:
             on_step("wifi")
             await self.join_wifi(ssid, password)
         on_step("certificate")
-        return await self.get_credentials(create=True)
+        return await self.get_credentials(create=True, renew=renew)
 
     async def finish_pairing(self) -> None:
         """Tell the camera that pairing is done. Not every model answers."""
@@ -322,19 +327,22 @@ class COHNProvisioner:
 
     # -- Credentials ----------------------------------------------------
 
-    async def get_credentials(self, create: bool = False) -> COHNCredentials:
+    async def get_credentials(self, create: bool = False, renew: bool = False) -> COHNCredentials:
         """Read the credentials, with the certificate if there is one.
 
         Args:
             create: Create them if the camera has none, and wait until it is on
                 the network. Existing ones are kept: other apps may use them.
+            renew: With create, replace existing ones.
         """
         creds, connected = await self._status()
         if create:
-            if not creds.provisioned:
+            if renew or not creds.provisioned:
+                await self._set_clock()
                 log.info("Creating the camera's certificate")
                 reply = await self._command(COHN_CREATE_CERT, number(1, 1))
                 self._check(reply, "The camera could not create its certificate.")
+                creds, connected = await self._status()
             try:
                 await self._command(COHN_SET_SETTING, number(1, 1))
             except BluetoothError as e:
@@ -354,6 +362,27 @@ class COHNProvisioner:
             if create and not creds.certificate:
                 raise BluetoothError("The camera did not send its certificate. Try again.")
         return creds
+
+    async def _set_clock(self) -> None:
+        """Set the camera's date and time.
+
+        It forgets them without a battery, and a certificate made in the wrong
+        year counts as expired.
+        """
+        now = datetime.now().astimezone()
+        offset = int((now.utcoffset() or timedelta()).total_seconds() // 60)
+        summer = bool(time.localtime().tm_isdst > 0)
+        value = (
+            now.year.to_bytes(2, "big") + bytes([now.month, now.day, now.hour, now.minute, now.second])
+            + offset.to_bytes(2, "big", signed=True) + bytes([summer])
+        )
+        try:
+            await self._ble.exchange(
+                COMMAND_REQUEST_UUID, COMMAND_RESPONSE_UUID, bytes([SET_DATE_TIME, len(value)]) + value,
+                reply=bytes([SET_DATE_TIME]), timeout=5.0,
+            )
+        except BluetoothError as e:
+            log.info("Setting the camera's clock was not confirmed: %s", e)
 
     async def _status(self) -> tuple[COHNCredentials, bool]:
         status = _message(await self._query(COHN_GET_STATUS, number(1, 0)))

@@ -168,10 +168,11 @@ class COHNTransport(HttpTransport):
         try:
             await self._open_client(self._ip_address or "")
             return
-        except CameraHttpError as e:
+        except CameraHttpError:
             # Only search when we hold a certificate: without one we could not
             # tell our camera from an impostor and would hand it the password.
-            if e.credentials or "-----BEGIN" not in self._certificate:
+            # A wrong certificate may mean that another device got the address.
+            if "-----BEGIN" not in self._certificate:
                 raise
             moved_to = await self._find_on_network()
             if moved_to is None or moved_to == self._ip_address:

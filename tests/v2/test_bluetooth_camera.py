@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, patch
+from datetime import datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -17,6 +18,9 @@ from gomaxwebcam.ble.remote import COMMANDS, MODES, BluetoothRemote, connect_to 
 from gomaxwebcam.ble.scanner import DiscoveredGoPro  # noqa: E402
 from gomaxwebcam.dashboard.app import create_app  # noqa: E402
 from gomaxwebcam.provisioning import BLEProvisioningService, ProvisionPhase  # noqa: E402
+from gomaxwebcam.transport.camera_http import CameraHttpError  # noqa: E402
+from gomaxwebcam.transport.cohn import COHNTransport  # noqa: E402
+from gomaxwebcam.transport.cohn_orchestrator import COHNOrchestrator  # noqa: E402
 from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore  # noqa: E402
 
 from .fake_ble_gopro import FakeBluetoothGoPro  # noqa: E402
@@ -31,6 +35,7 @@ def camera():
     fake = FakeBluetoothGoPro()
     with patch("bleak.BleakClient", fake):
         yield fake
+    assert fake.mistakes == []
 
 
 async def connected(timeout: float = 2.0) -> COHNProvisioner:
@@ -48,6 +53,9 @@ async def test_first_setup_returns_everything_needed(camera):
     assert (creds.ip_address, creds.username, creds.password) == ("192.168.1.50", "gopro", "cam-password")
     assert creds.certificate == camera.certificate      # Over 1000 bytes, in 20-byte packets
     assert camera.joined == "Home"
+    assert camera.certificates_made == 1
+    year, rest = int.from_bytes(camera.clock[:2], "big"), camera.clock[2:7]
+    assert abs(datetime(year, *rest) - datetime.now()) < timedelta(seconds=10)
     assert steps == ["wifi", "certificate"]
 
 
@@ -56,7 +64,7 @@ async def test_existing_access_is_kept(camera):
     """Other apps may use the camera's password too, so it must not be replaced."""
     camera.provisioned = True
     await (await connected()).provision("Home", "secret")
-    assert (0xF1, 0x67) not in camera.requests
+    assert camera.certificates_made == 0 and camera.clock == b""
 
 
 @pytest.mark.asyncio
@@ -116,7 +124,45 @@ async def test_older_cameras_may_ignore_the_optional_steps(camera):
 async def test_reading_access_of_a_camera_without_it(camera):
     creds = await (await connected()).get_credentials()
     assert not creds.provisioned and not creds.password
-    assert camera.requests == [(0xF5, 0x6F)]            # Changed nothing
+    assert camera.requests == [(0x03, 0x01), (0xF5, 0x6F)]      # Changed nothing
+
+
+@pytest.mark.asyncio
+async def test_access_can_be_renewed(camera):
+    camera.provisioned = True
+    await (await connected()).provision("Home", "secret", renew=True)
+    assert camera.certificates_made == 1
+
+
+# -- Connecting ----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_failed_pairing_is_explained_and_closed(camera):
+    camera.pair_error, camera.refuse_notify = OSError("rejected"), True
+    with pytest.raises(BluetoothError, match="Pair Device.*remove the GoPro"):
+        await connect_to("AA:BB")
+    assert not camera.is_connected
+
+
+@pytest.mark.asyncio
+async def test_already_paired_is_fine(camera):
+    camera.pair_error = OSError("already paired")
+    assert (await connect_to("AA:BB")).is_connected
+
+
+@pytest.mark.asyncio
+async def test_cancelling_while_pairing_disconnects(camera):
+    async def wait_for_the_user():
+        await asyncio.sleep(60)
+    camera.pair = wait_for_the_user
+    task = asyncio.create_task(connect_to("AA:BB"))
+    await asyncio.sleep(0.05)
+    assert camera.is_connected
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not camera.is_connected
 
 
 # -- Service -------------------------------------------------------------
@@ -154,6 +200,36 @@ async def test_cancelling_disconnects(camera, tmp_path):
     service.cancel()
     assert await asyncio.wait_for(task, 2) is None
     assert not camera.is_connected
+
+
+@pytest.mark.asyncio
+async def test_access_that_cannot_be_saved_is_a_failure(camera, tmp_path):
+    progress = []
+    with patch.object(CohnCredentialStore, "store_credentials", return_value=False):
+        service = BLEProvisioningService(tmp_path / "x.json")
+        assert await service.provision("Home", "secret", "AA:BB", on_progress=progress.append) is None
+    assert progress[-1].phase is ProvisionPhase.FAILED
+
+
+@pytest.mark.asyncio
+async def test_refused_access_is_renewed_once(camera, tmp_path):
+    """An expired certificate would otherwise come back with every setup."""
+    camera.provisioned = True
+    made_when_tried = []
+
+    class Transport(MagicMock):
+        discover = AsyncMock(return_value=True)
+        disconnect = AsyncMock()
+        credentials_invalid = True
+
+        async def connect(self):
+            made_when_tried.append(camera.certificates_made)
+            return camera.certificates_made > 0
+
+    with patch("gomaxwebcam.transport.cohn.COHNTransport", Transport), \
+            patch("gomaxwebcam.provisioning.get_default_db_path", return_value=tmp_path / "db.json"):
+        assert await COHNOrchestrator().provision_and_connect("Home", "secret", ble_mac="AA:BB") is not None
+    assert made_when_tried == [0, 1]
 
 
 # -- Remote --------------------------------------------------------------
@@ -211,6 +287,23 @@ async def test_remote_keeps_the_camera_awake_and_notices_when_it_leaves(camera):
     camera.is_connected = False
     await asyncio.sleep(0.1)
     assert not remote.connected and remote.camera_name == ""
+
+
+@pytest.mark.asyncio
+async def test_an_old_keep_alive_does_not_close_a_new_connection(camera):
+    remote = make_remote()
+    await remote.connect()
+    old = remote._client
+    remote._keep_alive.cancel()
+    async with remote._lock:                # The old task finds its camera gone and waits for the lock
+        camera.is_connected = False
+        task = asyncio.create_task(remote._stay_connected())
+        await asyncio.sleep(0.01)
+        camera.is_connected = True
+        remote._client = GoProBLEClient("AA:BB")
+        remote._client._client = camera
+    await task
+    assert remote._client is not old and remote.connected
 
 
 # -- Dashboard -----------------------------------------------------------
@@ -289,9 +382,26 @@ def test_reading_the_access_of_a_camera_set_up_before(client, camera):
     assert answer == {"ok": True, "ip": "192.168.1.50", "camera_name": "GoPro 1234", "model": "HERO13 Black"}
     used = verify.call_args[0][1]
     assert (used.password, used.certificate, used.camera_serial) == ("cam-password", camera.certificate, "1234")
-    assert camera.requests == [(0xF5, 0x6F), (0xF5, 0x6E)]
+    assert camera.requests == [(0x03, 0x01), (0xF5, 0x6F), (0xF5, 0x6E)]
     assert not camera.is_connected
 
 
 def test_reading_the_access_of_a_camera_without_it(client):
     assert "has not joined" in client.post("/api/ble/auto-connect").json()["error"]
+
+
+@pytest.mark.asyncio
+async def test_camera_is_found_again_when_another_device_has_its_address():
+    """That device's certificate does not match, which must not end the search."""
+    transport = COHNTransport("192.168.1.5", "gopro", "pw", "-----BEGIN CERTIFICATE-----")
+    tried = []
+
+    async def open_client(address):
+        tried.append(address)
+        if address == "192.168.1.5":
+            raise CameraHttpError("wrong certificate", credentials=True)
+
+    with patch.object(transport, "_open_client", open_client), \
+            patch.object(transport, "_find_on_network", AsyncMock(return_value="192.168.1.8")):
+        assert await transport.connect()
+    assert tried == ["192.168.1.5", "192.168.1.8"] and not transport.credentials_invalid

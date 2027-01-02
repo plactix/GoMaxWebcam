@@ -14,6 +14,7 @@ import asyncio
 import logging
 from typing import Any, Callable
 
+from gomaxwebcam.ble.cohn import COHNProvisioner
 from gomaxwebcam.ble.gatt_client import BluetoothError, GoProBLEClient
 from gomaxwebcam.ble.scanner import BLEScanner, DiscoveredGoPro
 from gomaxwebcam.ble.uuids import (
@@ -68,8 +69,15 @@ async def connect_to(address: str, timeout: float = 20.0) -> GoProBLEClient:
     if not await client.connect(timeout=timeout):
         raise BluetoothError(
             "Bluetooth could not connect. On the camera, open Preferences > Wireless Connections > "
-            "Connect Device (or Pair Device) and try again."
+            "Connect Device (or Pair Device) and try again. If that does not help, remove the GoPro "
+            "from this PC's Bluetooth devices first."
         )
+    try:
+        # Otherwise the camera stays on its pairing screen
+        await COHNProvisioner(client).finish_pairing()
+    except BaseException:
+        await client.disconnect()
+        raise
     return client
 
 
@@ -125,8 +133,9 @@ class BluetoothRemote:
         async with self._lock:
             reply = await self._send(COMMAND_REQUEST_UUID, COMMAND_RESPONSE_UUID, request)
             if len(reply) < 2 or reply[1] != 0:
+                hint = " It cannot record or change its mode while it is a webcam."
                 raise BluetoothError(
-                    "The camera did not accept that. It cannot record or change its mode while it is a webcam."
+                    "The camera did not accept that." + (hint if name in {"record", *MODES.values()} else "")
                 )
             if name == "sleep":
                 await self._close()  # It would wake the camera again
@@ -163,7 +172,7 @@ class BluetoothRemote:
 
     async def _stay_connected(self) -> None:
         """Keep the camera awake, and notice when it is gone."""
-        missed = 0
+        client, missed = self._client, 0
         while missed < MAX_MISSED and self.connected:
             await asyncio.sleep(self._interval)
             try:
@@ -173,5 +182,7 @@ class BluetoothRemote:
             except BluetoothError:
                 missed += 1
         log.info("The camera left the Bluetooth remote")
-        self._keep_alive = None  # Do not cancel ourselves
-        await self.disconnect()
+        async with self._lock:
+            if self._client is client:    # Not a newer connection
+                self._keep_alive = None   # Do not cancel ourselves
+                await self._close()

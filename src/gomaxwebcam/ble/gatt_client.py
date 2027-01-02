@@ -42,6 +42,8 @@ log = logging.getLogger("gomaxwebcam.ble.gatt_client")
 
 # GoPro's specification limits every packet to 20 bytes, whatever the MTU
 DEFAULT_MTU = 20
+PAIR_TIMEOUT_S = 30.0
+SUBSCRIBE_TIMEOUT_S = 10.0
 
 # Timeout for individual GATT operations
 GATT_TIMEOUT_S = 10.0
@@ -123,10 +125,11 @@ class GoProBLEClient:
             # Pair/bond with the camera — required for encrypted characteristics
             try:
                 if hasattr(self._client, "pair"):
-                    paired = await self._client.pair()
+                    # Windows may ask the user first
+                    paired = await asyncio.wait_for(self._client.pair(), PAIR_TIMEOUT_S)
                     log.info("BLE pairing result: %s", paired)
             except Exception as e:
-                log.debug("BLE pairing attempt: %s (may already be paired)", e)
+                log.info("BLE pairing: %s (may already be paired)", e or type(e).__name__)
 
             # Negotiate MTU if possible
             if hasattr(self._client, "mtu_size"):
@@ -143,16 +146,23 @@ class GoProBLEClient:
         except ImportError:
             log.error("bleak not installed — BLE connection unavailable")
             return False
+        except asyncio.CancelledError:
+            await self._abandon()
+            raise
         except Exception as e:
-            log.error("BLE connection failed: %s", e or type(e).__name__)
-            client, self._client = self._client, None
-            if client is not None:
-                try:
-                    await client.disconnect()
-                except Exception as error:
-                    log.debug("Error closing a failed BLE connection: %s", error)
-            self._connected = False
+            log.error("BLE connection failed: %s", str(e) or type(e).__name__)
+            await self._abandon()
             return False
+
+    async def _abandon(self) -> None:
+        """Close a half-made connection: the camera could not be found again otherwise."""
+        client, self._client = self._client, None
+        self._connected = False
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception as e:
+                log.debug("Error closing a failed BLE connection: %s", e)
 
     async def disconnect(self) -> None:
         """Disconnect from the GoPro camera."""
@@ -367,7 +377,10 @@ class GoProBLEClient:
     # ------------------------------------------------------------------
 
     async def _setup_notifications(self) -> None:
-        """Subscribe to all GoPro response/notification characteristics."""
+        """Subscribe to the camera's answers. Raises if it does not allow that.
+
+        Without them nothing works. The usual reason is a failed pairing.
+        """
         notify_uuids = [
             COMMAND_RESPONSE_UUID,
             SETTINGS_RESPONSE_UUID,
@@ -381,13 +394,16 @@ class GoProBLEClient:
                 self._response_events[uuid] = asyncio.Event()
                 self._response_buffers[uuid] = bytearray()
 
-                await self._client.start_notify(
-                    uuid,
-                    lambda _, data, u=uuid: self._on_notification(u, data),
+                await asyncio.wait_for(
+                    self._client.start_notify(
+                        uuid,
+                        lambda _, data, u=uuid: self._on_notification(u, data),
+                    ),
+                    SUBSCRIBE_TIMEOUT_S,
                 )
                 log.debug("Subscribed to notifications: %s", uuid[-8:])
             except Exception as e:
-                log.warning("Could not subscribe to %s: %s", uuid[-8:], e)
+                raise BluetoothError(f"Could not subscribe to {uuid[4:8]}: {str(e) or type(e).__name__}") from e
 
     def _on_notification(self, uuid: str, data: bytearray) -> None:
         """Handle an incoming BLE notification with proper fragmentation reassembly.

@@ -277,7 +277,7 @@ def main() -> None:
     # Wi-Fi credentials saved by the Bluetooth setup, if it was ever done
     from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore
     _cohn_store = CohnCredentialStore()
-    _cohn_creds = next((c for c in _cohn_store.list_cameras() if c.is_valid), None)
+    _cohn_creds = next((c for c in reversed(_cohn_store.list_cameras()) if c.is_valid), None)
 
     transport_manager.register_transport("COHN", COHNTransport(
         ip_address=_cohn_creds.ip_address if _cohn_creds else None,

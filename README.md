@@ -68,6 +68,8 @@ Experimental, see above. Everything is on the page **Wi-Fi and Bluetooth**, and 
 - **Bluetooth remote**: record, take photos, mark highlights, change the mode, see the battery, sleep and wake. Bluetooth
   is too slow for video, and a camera cannot record while it is a webcam.
 
+![The Wi-Fi and Bluetooth page with the remote connected](docs/screenshots/wireless.png)
+
 If the camera is not found, open its Preferences > Wireless Connections > Connect Device (or Pair Device), and quit
 GoPro's phone app.
 

@@ -273,8 +273,8 @@ class TestHandleCohnCredentialFailure:
         assert evt.data["camera_serial"] == "1234"
         assert evt.data["camera_ip"] == "192.168.1.100"
 
-    def test_invalidates_all_when_no_serial(self):
-        """Without a serial, invalidates all cached credentials."""
+    def test_keeps_all_when_no_serial(self):
+        """One failure must not forget every camera."""
         bus = MagicMock()
         bus.publish = MagicMock()
         orch = self._make_orchestrator(bus=bus)
@@ -297,10 +297,7 @@ class TestHandleCohnCredentialFailure:
         with patch("gomaxwebcam.orchestrator.CohnCredentialStore", return_value=mock_store):
             orch._handle_cohn_credential_failure(camera_serial="", camera_ip="")
 
-        # Both serials invalidated
-        assert mock_store.invalidate_credentials.call_count == 2
-        mock_store.invalidate_credentials.assert_any_call("AAAA")
-        mock_store.invalidate_credentials.assert_any_call("BBBB")
+        mock_store.invalidate_credentials.assert_not_called()
 
     def test_store_error_does_not_raise(self):
         """If CohnCredentialStore raises, the method does not crash."""

@@ -84,6 +84,7 @@ class BLEProvisioningService:
         camera_serial: str = "",
         on_progress: ProgressCallback | None = None,
         provision_timeout: float = 60.0,
+        renew: bool = False,
     ) -> COHNCredentials | None:
         """Set the camera up. Returns None on failure, after reporting it.
 
@@ -94,6 +95,7 @@ class BLEProvisioningService:
             camera_serial: Last four digits of the serial number, if known.
             on_progress: Gets every step.
             provision_timeout: Seconds for each slow step on the camera.
+            renew: Replace access that the camera already has.
         """
         progress = 0
 
@@ -120,7 +122,7 @@ class BLEProvisioningService:
             client = await self._connect(address)
             try:
                 creds = await COHNProvisioner(client, timeout=provision_timeout).provision(
-                    wifi_ssid, wifi_password, step,
+                    wifi_ssid, wifi_password, step, renew=renew,
                 )
             finally:
                 await client.disconnect()
@@ -147,10 +149,14 @@ class BLEProvisioningService:
         finally:
             self._task = None
 
-        CohnCredentialStore(self._cohn_db_path).store_credentials(StoredCOHNCredentials(
+        saved = CohnCredentialStore(self._cohn_db_path).store_credentials(StoredCOHNCredentials(
             ip_address=creds.ip_address, username=creds.username, password=creds.password,
             certificate=creds.certificate, camera_serial=creds.camera_serial,
         ))
+        if not saved:
+            error = "The camera is set up, but this PC could not save its details. Is the disk full?"
+            notify(ProvisionPhase.FAILED, progress, error, error)
+            return None
         notify(ProvisionPhase.COMPLETE, 100, "The camera is set up")
         return creds
 

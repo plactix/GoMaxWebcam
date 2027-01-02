@@ -956,7 +956,9 @@ def create_app(
                 from gomaxwebcam.transport.cohn import find_gopro_on_network
                 ip = await find_gopro_on_network(5.0) or ""
             if not ip:
-                raise BluetoothError("Could not find the camera on your network. Is it on the same Wi\u2011Fi as this PC?")
+                raise BluetoothError(
+                    "Could not find the camera on your network. Is it on the same Wi\u2011Fi as this PC?"
+                )
 
             error, info = await _verify_and_use(request, StoredCOHNCredentials(
                 ip_address=ip,

@@ -777,11 +777,8 @@ class AppOrchestrator:
                     log.debug("Eager COHN reconnect: no cached COHN credentials found")
                     return
 
-                # Use the first valid credential set
-                for c in cameras:
-                    if c.is_valid:
-                        creds = c
-                        break
+                # The camera set up last
+                creds = next((c for c in reversed(cameras) if c.is_valid), None)
 
                 if creds is None:
                     log.debug("Eager COHN reconnect: no valid cached credentials")
@@ -869,14 +866,7 @@ class AppOrchestrator:
                     camera_serial,
                 )
             else:
-                # No serial — try to invalidate all cached credentials
-                cameras = store.list_cameras()
-                for cam in cameras:
-                    store.invalidate_credentials(cam.camera_serial)
-                log.info(
-                    "Invalidated all cached COHN credentials (%d entries)",
-                    len(cameras),
-                )
+                log.info("Keeping the saved Wi-Fi setups: not known which camera refused")
         except Exception:
             log.debug("Error invalidating COHN credentials", exc_info=True)
 

@@ -513,8 +513,8 @@ class TestCOHNCredentialFailure:
 
         mock_store.invalidate_credentials.assert_called_once_with("1234")
 
-    def test_invalidates_all_when_no_serial(self, orchestrator, mock_event_bus):
-        """When no serial is provided, all cached credentials are invalidated."""
+    def test_keeps_all_when_no_serial(self, orchestrator, mock_event_bus):
+        """One failure must not forget every camera."""
         from gomaxwebcam.transport.cohn_persistence import StoredCOHNCredentials
 
         creds1 = StoredCOHNCredentials(
@@ -533,9 +533,7 @@ class TestCOHNCredentialFailure:
         with patch("gomaxwebcam.orchestrator.CohnCredentialStore", return_value=mock_store):
             orchestrator._handle_cohn_credential_failure(camera_serial="", camera_ip="")
 
-        assert mock_store.invalidate_credentials.call_count == 2
-        mock_store.invalidate_credentials.assert_any_call("1111")
-        mock_store.invalidate_credentials.assert_any_call("2222")
+        mock_store.invalidate_credentials.assert_not_called()
 
     def test_publishes_cohn_reprovision_event(self, orchestrator, mock_event_bus):
         """A COHN_REPROVISION event is published to the EventBus."""
