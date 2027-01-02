@@ -153,7 +153,7 @@ class TestMakeDiscovered:
     def test_no_name(self, scanner):
         device = MockBLEDevice(name=None)
         gp = scanner._make_discovered(device)
-        assert gp.name == "Unknown GoPro"
+        assert gp.name == "GoPro"
         assert gp.serial_suffix == ""
 
     def test_rssi_unknown_without_advertisement(self, scanner):

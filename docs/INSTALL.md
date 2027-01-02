@@ -15,7 +15,7 @@ You need **Python 3.12, 3.13 or 3.14**. The app is installed from GitHub; it is 
 2. In Terminal or Command Prompt:
 
    ```
-   python -m pip install https://github.com/plactix/GoMaxWebcam/archive/refs/tags/v2.1.0.zip
+   python -m pip install https://github.com/plactix/GoMaxWebcam/archive/refs/tags/v2.1.1.zip
    python -m gomaxwebcam
    ```
 
@@ -23,7 +23,7 @@ You need **Python 3.12, 3.13 or 3.14**. The app is installed from GitHub; it is 
 4. Plug in the camera, turn it on, and choose **GoMaxWebcam** in your video app.
 
 **With a desktop shortcut:** download and unpack the
-[source zip](https://github.com/plactix/GoMaxWebcam/archive/refs/tags/v2.1.0.zip), then double-click `install.bat`.
+[source zip](https://github.com/plactix/GoMaxWebcam/archive/refs/tags/v2.1.1.zip), then double-click `install.bat`.
 
 **About the virtual camera.** It is the open source [Unity Capture](https://github.com/schellingb/UnityCapture)
 filter. Its files are copied to `C:\Program Files\GoMaxWebcam\VirtualCamera` and registered with Windows, which needs
@@ -40,7 +40,7 @@ Nobody has reported a run on a Mac yet. Expect rough edges, and please tell us w
 
    ```bash
    python3 -m venv ~/gomaxwebcam
-   ~/gomaxwebcam/bin/pip install https://github.com/plactix/GoMaxWebcam/archive/refs/tags/v2.1.0.zip
+   ~/gomaxwebcam/bin/pip install https://github.com/plactix/GoMaxWebcam/archive/refs/tags/v2.1.1.zip
    ~/gomaxwebcam/bin/gomaxwebcam
    ```
 
@@ -61,7 +61,7 @@ Not tried with a real camera yet.
 
    ```bash
    python3 -m venv ~/gomaxwebcam
-   ~/gomaxwebcam/bin/pip install https://github.com/plactix/GoMaxWebcam/archive/refs/tags/v2.1.0.zip
+   ~/gomaxwebcam/bin/pip install https://github.com/plactix/GoMaxWebcam/archive/refs/tags/v2.1.1.zip
    ~/gomaxwebcam/bin/gomaxwebcam
    ```
 

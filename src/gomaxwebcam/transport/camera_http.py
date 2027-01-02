@@ -39,6 +39,7 @@ READY_TIMEOUT_S = 6.0
 NO_SUCH_SETTING = 99
 
 # Status IDs in /gopro/camera/state (Open GoPro specification)
+WEBCAM_RUNNING = (2, 3)     # High and low power preview
 STATUS_BUSY = "8"
 STATUS_ENCODING = "10"
 STATUS_LENS = "105"
@@ -211,10 +212,12 @@ class CameraHttpClient:
             self._client = httpx.AsyncClient(
                 base_url=self.base_url, auth=self.auth, verify=self.verify, trust_env=False,
             )
-        return await self._client.get(
-            path, params=params,
-            timeout=httpx.Timeout(timeout, connect=CONNECT_TIMEOUT_S),
-        )
+        limits = httpx.Timeout(timeout, connect=CONNECT_TIMEOUT_S)
+        try:
+            return await self._client.get(path, params=params, timeout=limits)
+        except httpx.RemoteProtocolError:
+            # Over Wi-Fi the camera closes idle connections, sometimes just as we use one
+            return await self._client.get(path, params=params, timeout=limits)
 
     async def open(self) -> None:
         """Check that a GoPro answers here and make it ready for webcam use.
@@ -272,7 +275,7 @@ class CameraHttpClient:
             if not isinstance(status, dict):
                 return
             encoding = bool(status.get(STATUS_ENCODING))
-            if not encoding and not status.get(STATUS_BUSY):
+            if not encoding and (not status.get(STATUS_BUSY) or await self._is_webcam()):
                 return
             if asyncio.get_running_loop().time() >= deadline:
                 raise CameraHttpError(
@@ -281,6 +284,15 @@ class CameraHttpClient:
                     "The camera is busy. Close any menu open on it and try again."
                 )
             await asyncio.sleep(0.5)
+
+    async def _is_webcam(self) -> bool:
+        """True if the camera still streams, such as after the app was closed abruptly.
+
+        It counts as busy then, until the stream is started again or ended.
+        """
+        resp = await self.request("/gopro/webcam/status")
+        value = _json_object(resp).get("status") if resp.is_success else None
+        return value in WEBCAM_RUNNING
 
     async def close(self) -> None:
         self._is_open = False

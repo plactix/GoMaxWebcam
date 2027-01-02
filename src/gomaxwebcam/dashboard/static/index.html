@@ -1126,7 +1126,7 @@ kbd.wide { padding: 2px 14px; }
     <p style="font-size:0.9rem;color:var(--gp-muted);margin:0 0 18px;max-width:640px;">
       With a <strong>USB cable</strong> you need nothing on this page. Without one, the picture comes over your home
       Wi&#8209;Fi (HERO12 and HERO13), and Bluetooth sets that up and works as a remote. Both are
-      <strong>experimental</strong>: they have not been tested with a real camera yet.
+      <strong>experimental</strong>: tested with a real HERO13 only. Connecting over Bluetooth can take half a minute, and sometimes needs a second try.
     </p>
 
     <div class="card" x-show="!wireless.available">
@@ -1144,8 +1144,8 @@ kbd.wide { padding: 2px 14px; }
     <div class="card" style="border-color:var(--gp-green);">
       <div class="card-title" style="color:var(--gp-green);">Camera already on your Wi&#8209;Fi</div>
       <p style="font-size:0.88rem;color:var(--gp-muted);margin:0 0 12px;">
-        If the camera has joined your home Wi&#8209;Fi before, this reads its connection details over
-        Bluetooth. Turn the camera and this PC's Bluetooth on first.
+        If the camera has joined your home Wi&#8209;Fi before, this wakes it, puts it back on the
+        Wi&#8209;Fi and starts the video. It takes about half a minute and needs no password.
       </p>
       <button @click="bleAutoConnect()" :disabled="bleConnecting"
         style="padding:10px 22px;border-radius:8px;border:none;background:var(--gp-green);color:white;cursor:pointer;font-weight:600;">
@@ -1436,9 +1436,9 @@ Plug your GoPro in with a USB cable. These controls work once it is connected.
           <div class="form-group" style="flex:1;margin-bottom:0;">
             <label>Scan timeout</label>
             <select x-model="wizard.scan_timeout">
-              <option value="5">5 seconds</option>
-              <option value="10" selected>10 seconds</option>
+              <option value="10">10 seconds</option>
               <option value="20">20 seconds</option>
+              <option value="30" selected>30 seconds</option>
             </select>
           </div>
           <button class="btn primary" @click="wizardScan()" :disabled="wizard.scanning" style="white-space:nowrap;">
@@ -1824,7 +1824,7 @@ function dashboard() {
     // ── Wizard ──
     wizard: {
       show: false, step: 1, scanning: false, scan_done: false,
-      scan_timeout: '10', cameras: [], selected: null,
+      scan_timeout: '30', cameras: [], selected: null,
       wifi_ssid: '', wifi_pass: '', show_pass: false,
       provisioning: false, phase: 'idle',
       progress_pct: 0, status_msg: '', elapsed_s: 0, error: '',
@@ -2612,7 +2612,7 @@ function dashboard() {
       var self = this;
       this.wizard.scanning = true; this.wizard.scan_done = false;
       this.wizard.cameras = []; this.wizard.selected = null; this.wizard.error = '';
-      apiPost('/api/wizard/scan', { timeout_s: parseFloat(this.wizard.scan_timeout) || 10 })
+      apiPost('/api/wizard/scan', { timeout_s: parseFloat(this.wizard.scan_timeout) || 30 })
         .then(function (res) { return res.json(); })
         .then(function (data) {
           if (data.error) { self.wizard.error = data.error; }

@@ -49,8 +49,11 @@ COMMANDS: dict[str, bytes] = {
 }
 
 
-async def find_camera(timeout: float = 8.0) -> DiscoveredGoPro:
-    """Return the nearest GoPro. Raises BluetoothError if there is none."""
+async def find_camera(timeout: float = 25.0) -> DiscoveredGoPro:
+    """Return the nearest GoPro. Raises BluetoothError if there is none.
+
+    Stops at the first answer. A camera that was just disconnected can need over 15 seconds to answer.
+    """
     scanner = BLEScanner()
     cameras = await scanner.scan_once(timeout=timeout)
     if scanner.last_error:
@@ -66,7 +69,8 @@ async def find_camera(timeout: float = 8.0) -> DiscoveredGoPro:
 async def connect_to(address: str, timeout: float = 20.0) -> GoProBLEClient:
     """Connect and pair. Raises BluetoothError if that fails."""
     client = GoProBLEClient(address)
-    if not await client.connect(timeout=timeout):
+    # A real HERO13 sometimes ignores the first attempt and accepts the next
+    if not (await client.connect(timeout=timeout / 2) or await client.connect(timeout=timeout)):
         raise BluetoothError(
             "Bluetooth could not connect. On the camera, open Preferences > Wireless Connections > "
             "Connect Device (or Pair Device) and try again. If that does not help, remove the GoPro "
@@ -133,9 +137,9 @@ class BluetoothRemote:
         async with self._lock:
             reply = await self._send(COMMAND_REQUEST_UUID, COMMAND_RESPONSE_UUID, request)
             if len(reply) < 2 or reply[1] != 0:
-                hint = " It cannot record or change its mode while it is a webcam."
+                hint = " It cannot record, sleep or change its mode while it is a webcam."
                 raise BluetoothError(
-                    "The camera did not accept that." + (hint if name in {"record", *MODES.values()} else "")
+                    "The camera did not accept that." + (hint if name in {"record", "sleep", *MODES.values()} else "")
                 )
             if name == "sleep":
                 await self._close()  # It would wake the camera again

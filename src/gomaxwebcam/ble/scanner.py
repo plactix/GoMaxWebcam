@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable
 
 from gomaxwebcam.ble.uuids import (
     GOPRO_MANUFACTURER_ID,
@@ -45,6 +45,11 @@ class DiscoveredGoPro:
     rssi: int = -100
     serial_suffix: str = ""
     model_hint: str = ""
+
+
+# The latest sighting of each camera, by address. Connecting with it is much faster
+# than with the address alone, which makes bleak search again.
+seen_devices: dict[str, Any] = {}
 
 
 class BLEScanner:
@@ -118,6 +123,7 @@ class BLEScanner:
             for addr, (device, adv_data) in gopro_addrs.items():
                 gopro = self._make_discovered(device, adv_data)
                 gopros.append(gopro)
+                seen_devices[addr] = device
                 log.info(
                     "Found GoPro: %s (%s, RSSI=%ddBm)",
                     gopro.name, gopro.address, gopro.rssi,
@@ -250,10 +256,10 @@ class BLEScanner:
     def _make_discovered(device, adv_data=None) -> DiscoveredGoPro:
         """Create a DiscoveredGoPro from a bleak device."""
         if adv_data is not None:
-            name = adv_data.local_name or device.name or "Unknown GoPro"
+            name = adv_data.local_name or device.name or "GoPro"
             rssi = getattr(adv_data, "rssi", -100) or -100
         else:
-            name = device.name or "Unknown GoPro"
+            name = device.name or "GoPro"
             rssi = -100
 
         # Extract serial suffix from name (last 4 chars after "GoPro " prefix)

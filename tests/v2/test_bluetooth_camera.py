@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -13,7 +14,7 @@ pytest.importorskip("open_gopro", reason="GoPro's message definitions have no bu
 from fastapi.testclient import TestClient  # noqa: E402
 
 from gomaxwebcam.ble.cohn import COHNProvisioner  # noqa: E402
-from gomaxwebcam.ble.gatt_client import BluetoothError, GoProBLEClient  # noqa: E402
+from gomaxwebcam.ble.gatt_client import BluetoothError, GoProBLEClient, NoAnswer  # noqa: E402
 from gomaxwebcam.ble.remote import COMMANDS, MODES, BluetoothRemote, connect_to  # noqa: E402
 from gomaxwebcam.ble.scanner import DiscoveredGoPro  # noqa: E402
 from gomaxwebcam.dashboard.app import create_app  # noqa: E402
@@ -59,6 +60,62 @@ async def test_first_setup_returns_everything_needed(camera):
     assert steps == ["wifi", "certificate"]
 
 
+@pytest.fixture
+def impatient():
+    with patch("gomaxwebcam.ble.cohn.SCAN_TIMEOUT_S", 0.1), patch("gomaxwebcam.ble.cohn.SCAN_PAUSE_S", 0.01):
+        yield
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("length", range(1, 40))
+async def test_passwords_of_every_length_arrive(camera, length):
+    """A HERO13 refuses messages of 20 to 31 bytes with a short header."""
+    camera.networks = {"Home": "p" * length}
+    await (await connected()).join_wifi("Home", "p" * length)
+    assert camera.joined == "Home"
+
+
+@pytest.mark.asyncio
+async def test_hung_wifi_is_restarted(camera, impatient):
+    camera.wifi_hangs = True
+    await (await connected()).join_wifi("Home", "secret")
+    assert camera.joined == "Home"
+    assert (0x17, 1, 1) in camera.requests and (0x17, 1, 0) in camera.requests
+
+
+@pytest.mark.asyncio
+async def test_access_is_replaced_if_the_camera_hides_its_address(camera):
+    camera.provisioned = camera.hides_address = True
+    with patch("gomaxwebcam.ble.cohn.RENEW_AFTER_S", 0.1):
+        creds = await (await connected()).provision("Home", "secret")
+    assert creds.is_complete and camera.certificates_made == 1 and camera.clock
+
+
+@pytest.mark.asyncio
+async def test_a_join_that_never_reports_its_end(camera):
+    """A HERO13 says nothing when the password is wrong."""
+    camera.silent_join, camera.provisioned, camera.polls_until_online = True, True, 0
+    with patch("gomaxwebcam.ble.cohn.JOIN_MARGIN_S", -0.9):
+        with pytest.raises(BluetoothError, match="Check the password"):
+            await (await connected()).join_wifi("Home", "wrong")
+        await (await connected()).join_wifi("Home", "secret")
+    assert camera.joined == "Home"
+
+
+@pytest.mark.asyncio
+async def test_wifi_that_stays_hung_is_explained(camera, impatient):
+    with patch.object(COHNProvisioner, "_restart_wifi"), \
+            patch.object(COHNProvisioner, "_scan_wifi", side_effect=NoAnswer("x")), \
+            pytest.raises(BluetoothError, match="off and on"):
+        await (await connected()).scan_wifi()
+
+
+@pytest.mark.asyncio
+async def test_search_refused_after_waking_is_repeated(camera, impatient):
+    camera.refused_searches = 2
+    assert [n.ssid for n in await (await connected()).scan_wifi()] == ["Home"]
+
+
 @pytest.mark.asyncio
 async def test_existing_access_is_kept(camera):
     """Other apps may use the camera's password too, so it must not be replaced."""
@@ -95,9 +152,9 @@ async def test_known_network_with_a_changed_password(camera):
     ("home", "secret", {}, "cannot see that Wi-Fi network"),
     ("Home", "secret", {"unsupported": {"Home"}}, "security type"),
     ("Home", "secret", {"polls_until_online": 10_000}, "did not become reachable"),
-    ("Home", "secret", {"silent": {(0x02, 0x02)}}, "did not answer"),
+    ("Home", "secret", {"silent": {(0x02, 0x02)}}, "off and on"),
 ])
-async def test_problems_are_explained(camera, ssid, password, setup, text):
+async def test_problems_are_explained(camera, impatient, ssid, password, setup, text):
     for name, value in setup.items():
         setattr(camera, name, value)
     provisioner = await connected(timeout=0.3)
@@ -143,6 +200,20 @@ async def test_failed_pairing_is_explained_and_closed(camera):
     with pytest.raises(BluetoothError, match="Pair Device.*remove the GoPro"):
         await connect_to("AA:BB")
     assert not camera.is_connected
+
+
+@pytest.mark.asyncio
+async def test_an_ignored_first_connection_is_tried_again(camera):
+    accept, tries = camera.connect, []
+
+    async def ignore_the_first():
+        tries.append(1)
+        if len(tries) == 1:
+            raise TimeoutError
+        await accept()
+    camera.connect = ignore_the_first
+    assert (await connect_to("AA:BB")).is_connected
+    assert len(tries) == 2
 
 
 @pytest.mark.asyncio
@@ -390,6 +461,28 @@ def test_reading_the_access_of_a_camera_without_it(client):
     assert "has not joined" in client.post("/api/ble/auto-connect").json()["error"]
 
 
+@pytest.mark.parametrize("old_access_works", [True, False])
+def test_a_woken_camera_rejoins_without_a_password(client, camera, old_access_works):
+    camera.provisioned = camera.hides_address = True
+    camera.networks, camera.saved_networks, camera.polls_until_online = {"Home": "saved"}, {"Home"}, 0
+    saved = SimpleNamespace(ip_address="192.168.1.50", password="cam-password")
+
+    async def verify(request, creds):
+        works = old_access_works or camera.certificates_made
+        return ("", {"model_name": "HERO13 Black"}) if works else ("refused", {})
+    with patch("gomaxwebcam.dashboard.app._verify_and_use", verify), \
+            patch("gomaxwebcam.dashboard.app.REJOIN_TRIES", 1), \
+            patch.object(CohnCredentialStore, "list_cameras", return_value=[saved]):
+        answer = client.post("/api/ble/auto-connect").json()
+    assert answer["ok"] and answer["ip"] == "192.168.1.50" and camera.joined == "Home"
+    assert camera.certificates_made == (0 if old_access_works else 1)
+
+
+def test_a_camera_that_knows_no_network_here(client, camera):
+    camera.provisioned = camera.hides_address = True
+    assert "First time" in client.post("/api/ble/auto-connect").json()["error"]
+
+
 @pytest.mark.asyncio
 async def test_camera_is_found_again_when_another_device_has_its_address():
     """That device's certificate does not match, which must not end the search."""
@@ -405,3 +498,55 @@ async def test_camera_is_found_again_when_another_device_has_its_address():
             patch.object(transport, "_find_on_network", AsyncMock(return_value="192.168.1.8")):
         assert await transport.connect()
     assert tried == ["192.168.1.5", "192.168.1.8"] and not transport.credentials_invalid
+
+
+def test_connected_is_a_plain_bool_with_older_bleak(client, camera):
+    """bleak 0.22 returns a wrapper object, which cannot be sent as JSON."""
+    class Wrapper:
+        def __init__(self, value):
+            self.value = value
+
+        def __bool__(self):
+            return self.value
+
+    client.post("/api/ble/remote/connect")
+    camera.is_connected = Wrapper(True)
+    assert client.get("/api/ble/remote").json()["connected"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_connection_the_camera_closed_is_opened_again():
+    """Over Wi-Fi a HERO13 closes idle connections now and then."""
+    import httpx
+
+    from gomaxwebcam.transport.camera_http import CameraHttpClient
+    camera, calls = CameraHttpClient("127.0.0.1"), []
+
+    def answer(request):
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        return httpx.Response(200, json={})
+    camera._client = httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url="http://camera")
+    assert (await camera.request("/gopro/webcam/status")).is_success and len(calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("webcam, ready", [(2, True), (1, False)])
+async def test_a_stream_left_by_a_closed_app_is_taken_over(webcam, ready):
+    """A HERO13 over Wi-Fi reports busy for as long as such a stream runs."""
+    import httpx
+
+    from gomaxwebcam.transport.camera_http import CameraHttpClient, CameraHttpError
+    answers = {"/gopro/camera/info": {"model_name": "HERO13 Black"}, "/gopro/webcam/status": {"status": webcam},
+               "/gopro/camera/state": {"status": {"8": 1, "10": 0}}}
+    camera = CameraHttpClient("127.0.0.1")
+    camera._client = httpx.AsyncClient(base_url="http://camera", transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json=answers[request.url.path])))
+    with patch("gomaxwebcam.transport.camera_http.READY_TIMEOUT_S", 0):
+        if ready:
+            await camera.open()
+        else:
+            with pytest.raises(CameraHttpError, match="busy"):
+                await camera.open()
+    assert camera.is_http_connected is ready

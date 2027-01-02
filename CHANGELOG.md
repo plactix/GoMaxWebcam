@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.1.1
+
+Wi-Fi and the Bluetooth remote were tried on a real camera for the first time, a HERO13 Black. The Wi-Fi setup of 2.1.0 did
+not work on it. Fixed:
+
+- **Many Wi-Fi names and passwords could not be sent**, depending on their length together.
+- **The setup stopped when the camera's Wi-Fi hung.** It is restarted now, and a camera that just woke up is asked again.
+- **The setup never finished for a camera that was set up before**, here or with another app. It gets new access now if it
+  does not tell its address. Other apps that use the old access need to be set up again then.
+- **Connect with Bluetooth** wakes the camera and puts it back on your Wi-Fi, without the password. A camera does not do that
+  by itself after sleeping.
+- **The app did not reconnect after a crash or a forced shutdown**, because the camera was still streaming and said "busy".
+- **A wrong Wi-Fi password is named**, instead of "did not answer".
+- Connecting over Bluetooth is faster, searches longer, and tries twice.
+- A closed idle connection is no longer shown as "The camera stopped responding".
+
 ## 2.1.0
 
 - **The Wi-Fi setup works again.** In 2.0.0 it always failed at its last step. It is rewritten: it needs no extra packages,

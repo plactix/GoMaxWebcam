@@ -18,6 +18,8 @@ from gomaxwebcam.transport.camera_http import describe_webcam_error
 
 log = logging.getLogger("gomaxwebcam.transport.http")
 
+NO_ANSWER = "The camera stopped responding."
+
 # Default ports
 GOPRO_UDP_PORT = 8554
 
@@ -386,6 +388,8 @@ class HttpTransport(Transport):
             resp = await self._gopro.http_command.webcam_status()
             self._stats.keepalives_sent += 1
             if resp.ok:
+                if self._stats.last_error == NO_ANSWER:
+                    self._stats.last_error = ""
                 return True
             else:
                 self._stats.keepalives_failed += 1
@@ -393,7 +397,7 @@ class HttpTransport(Transport):
         except Exception as e:
             log.warning("Keep-alive failed: %r", e)
             self._stats.keepalives_failed += 1
-            self._stats.last_error = "The camera stopped responding."
+            self._stats.last_error = NO_ANSWER
             return False
 
     async def health_check(self) -> bool:

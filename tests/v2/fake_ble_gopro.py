@@ -55,6 +55,10 @@ class FakeBluetoothGoPro:
         self.pair_error: Exception | None = None
         self.refuse_notify = False
         self.keep_alives = 0
+        self.wifi_hangs = False         # Searches start but never end
+        self.hides_address = False    # As a HERO13 with older access
+        self.silent_join = False        # Never says how joining ended
+        self.refused_searches = 0       # As right after waking up
         self.connections = 0
         self.is_connected = False
         for name, value in state.items():
@@ -92,12 +96,14 @@ class FakeBluetoothGoPro:
         channel = short(uuid)
         if packet[0] & 0x80:
             size, data = self._parts[channel]
+            assert size is not None, "GATT error 209: short header on a message of several packets"
             data.extend(packet[1:])
         elif packet[0] & 0x20:
             size, data = (packet[0] & 0x1F) << 8 | packet[1], bytearray(packet[2:])
         else:
             size, data = packet[0] & 0x1F, bytearray(packet[1:])
-        self._parts[channel] = (size, data)
+        short_header = not packet[0] & 0xA0
+        self._parts[channel] = (None if short_header else size, data)
         assert len(data) <= size
         if len(data) == size:
             try:
@@ -158,6 +164,8 @@ class FakeBluetoothGoPro:
             self.clock = bytes(data[2:])
         elif command == 0x05:
             self.asleep = True
+        elif command == 0x17:
+            self.wifi_hangs = self.wifi_hangs and data != bytes([0x17, 1, 0])
         elif command != 0x18:
             result = 2
         self._send(COMMAND_REPLY, bytes([command, result]))
@@ -173,7 +181,12 @@ class FakeBluetoothGoPro:
             self._proto(reply, feature, answer, generic)
         elif (feature, action) == (0x02, 0x02):
             NM.RequestStartScan.FromString(body)
+            if self.refused_searches:
+                self.refused_searches -= 1
+                return self._send(reply, bytes([feature, action, 0x08, 3]))  # Seen on a HERO13
             self._proto(reply, feature, answer, NM.ResponseStartScanning(result=OK, scanning_state=S.SCANNING_STARTED))
+            if self.wifi_hangs:
+                return
             self._proto(reply, feature, 0x0B, NM.NotifStartScanning(
                 scanning_state=S.SCANNING_STARTED, total_configured_ssid=0))
             self._proto(reply, feature, 0x0B, NM.NotifStartScanning(
@@ -198,6 +211,7 @@ class FakeBluetoothGoPro:
             assert cohn_pb2.RequestCreateCOHNCert.FromString(body).override
             self.provisioned = True
             self.certificates_made += 1
+            self.hides_address = False
             self._proto(reply, feature, answer, generic)
         elif (feature, action) == (0xF1, 0x65):
             assert cohn_pb2.RequestSetCOHNSetting.FromString(body).cohn_active
@@ -229,7 +243,8 @@ class FakeBluetoothGoPro:
         state = (P.PROVISIONING_SUCCESS_OLD_AP if known else P.PROVISIONING_SUCCESS_NEW_AP) if good \
             else P.PROVISIONING_ERROR_PASSWORD_AUTH
         self._proto(reply, 2, 0x0C, NM.NotifProvisioningState(provisioning_state=P.PROVISIONING_STARTED))
-        self._proto(reply, 2, 0x0C, NM.NotifProvisioningState(provisioning_state=state))
+        if not self.silent_join:
+            self._proto(reply, 2, 0x0C, NM.NotifProvisioningState(provisioning_state=state))
 
     def _cohn_status(self) -> Any:
         status = cohn_pb2.NotifyCOHNStatus(
@@ -240,6 +255,6 @@ class FakeBluetoothGoPro:
             status.username, status.password = "gopro", self.password
             if self.polls_until_online > 0:
                 self.polls_until_online -= 1
-            elif self.joined:
+            elif self.joined and not self.hides_address:
                 status.state, status.ipaddress = cohn_pb2.COHN_STATE_NetworkConnected, self.address
         return status

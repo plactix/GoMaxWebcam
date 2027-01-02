@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from gomaxwebcam.ble.gatt_client import BluetoothError, GoProBLEClient
+from gomaxwebcam.ble.gatt_client import BluetoothError, CameraRefused, GoProBLEClient, NoAnswer
 from gomaxwebcam.ble.uuids import (
     COHN_CREATE_CERT,
     COHN_GET_CERT,
@@ -68,12 +68,19 @@ JOIN_ERRORS = {
     11: "The camera does not support the security type of that Wi-Fi network.",
 }
 FLAG_CONFIGURED = 2         # EnumScanEntryFlags
+FLAG_JOINED = 8
 FLAG_UNSUPPORTED = 16
 PROVISIONED = 1             # EnumCOHNStatus
 SET_DATE_TIME = 0x0F          # With the time zone
 NETWORK_CONNECTED = 27      # EnumCOHNNetworkState
 
 ENTRIES_PER_REQUEST = 20
+JOIN_MARGIN_S = 15.0
+RENEW_AFTER_S = 8.0         # A HERO13 needs about 4 to come online
+SCAN_TRIES = 4
+SCAN_TIMEOUT_S = 12.0       # A HERO13 needs about 5
+SCAN_PAUSE_S = 2.0
+SET_HOTSPOT = 0x17          # The camera's own Wi-Fi
 
 
 @dataclass
@@ -240,6 +247,37 @@ class COHNProvisioner:
 
     async def scan_wifi(self) -> list[WiFiNetwork]:
         """Return the networks the camera can see."""
+        for left in reversed(range(SCAN_TRIES)):
+            try:
+                return await self._scan_wifi()
+            except CameraRefused as e:
+                # A HERO13 refuses for a few seconds after waking up
+                if not left:
+                    raise
+                log.info("The camera refused to search for Wi-Fi (%s), trying again", e)
+                await asyncio.sleep(SCAN_PAUSE_S)
+            except NoAnswer:
+                # A HERO13's Wi-Fi can hang: it starts searching and never ends
+                if not left:
+                    raise BluetoothError(
+                        "The camera's Wi-Fi does not respond. Turn the camera off and on, then try again."
+                    ) from None
+                log.info("The camera's Wi-Fi search did not end, restarting its Wi-Fi")
+                await self._restart_wifi()
+        return []
+
+    async def _restart_wifi(self) -> None:
+        for on in (1, 0):
+            try:
+                await self._ble.exchange(
+                    COMMAND_REQUEST_UUID, COMMAND_RESPONSE_UUID, bytes([SET_HOTSPOT, 1, on]),
+                    reply=bytes([SET_HOTSPOT]), timeout=5.0,
+                )
+            except NoAnswer as e:
+                log.info("Restarting the camera's Wi-Fi was not confirmed: %s", e)
+            await asyncio.sleep(2 * SCAN_PAUSE_S if on else SCAN_PAUSE_S)
+
+    async def _scan_wifi(self) -> list[WiFiNetwork]:
         wanted = bytes([FEATURE_ID_NETWORK_MGMT, WIFI_NOTIF_SCAN])
 
         def ended(message: bytes) -> bool:
@@ -251,7 +289,7 @@ class COHNProvisioner:
         with self._ble.listen(NETWORK_MGMT_RESPONSE_UUID, ended) as result:
             reply = await self._network(WIFI_SCAN_START)
             self._check(reply, "The camera could not search for Wi-Fi networks.")
-            found = _message((await self._ble.wait(result, self._timeout))[2:])
+            found = _message((await self._ble.wait(result, min(self._timeout, SCAN_TIMEOUT_S)))[2:])
         if _int(found.get(1)) != SCAN_SUCCESS:
             raise BluetoothError("The camera stopped searching for Wi-Fi networks. Try again.")
 
@@ -303,6 +341,19 @@ class COHNProvisioner:
         # Field 10 lets newer cameras join a network without internet access
         await self._join(WIFI_CONNECT_NEW, text(1, ssid) + text(2, password) + number(10, 1))
 
+    async def rejoin_wifi(self) -> bool:
+        """Connect to a network the camera knows. It does not do that by itself after waking up."""
+        known = [n for n in await self.scan_wifi() if n.known_to_camera and n.supported]
+        if any(n.flags & FLAG_JOINED for n in known):
+            return True
+        for network in sorted(known, key=lambda n: -n.bars):
+            try:
+                await self._join(WIFI_CONNECT, text(1, network.ssid))
+                return True
+            except BluetoothError as e:
+                log.info("The camera could not rejoin a Wi-Fi network: %s", e)
+        return False
+
     async def _join(self, action: int, payload: bytes) -> None:
         wanted = bytes([FEATURE_ID_NETWORK_MGMT, WIFI_NOTIF_PROVIS])
 
@@ -315,8 +366,17 @@ class COHNProvisioner:
             answer = _message(reply)
             state = _int(answer.get(2))
             if not self._join_ended(state):
-                timeout = max(self._timeout, _int(answer.get(3)))
-                state = _int(_message((await self._ble.wait(result, timeout))[2:]).get(1))
+                limit = _int(answer.get(3))     # The camera's own, in seconds
+                timeout = limit + JOIN_MARGIN_S if limit else self._timeout
+                try:
+                    state = _int(_message((await self._ble.wait(result, timeout))[2:]).get(1))
+                except NoAnswer:
+                    # A HERO13 says nothing when the password is wrong
+                    if not (await self._status())[1]:
+                        raise BluetoothError(
+                            "The camera could not join that Wi-Fi network. Check the password, and try again."
+                        ) from None
+                    state = JOIN_SUCCESS[0]
         if state not in JOIN_SUCCESS:
             raise BluetoothError(JOIN_ERRORS[state])
         log.info("The camera joined the Wi-Fi network")
@@ -332,28 +392,34 @@ class COHNProvisioner:
 
         Args:
             create: Create them if the camera has none, and wait until it is on
-                the network. Existing ones are kept: other apps may use them.
+                the network. Existing ones are kept if possible: other apps may
+                use them. But a HERO13 that joins a network with existing ones
+                often does not tell its address, so then they are replaced.
             renew: With create, replace existing ones.
         """
         creds, connected = await self._status()
         if create:
-            if renew or not creds.provisioned:
-                await self._set_clock()
-                log.info("Creating the camera's certificate")
-                reply = await self._command(COHN_CREATE_CERT, number(1, 1))
-                self._check(reply, "The camera could not create its certificate.")
+            created = renew or not creds.provisioned
+            if created:
+                await self._create_certificate()
                 creds, connected = await self._status()
             try:
                 await self._command(COHN_SET_SETTING, number(1, 1))
             except BluetoothError as e:
                 log.info("Switching on home network access was not confirmed: %s", e)
-            deadline = time.monotonic() + self._timeout
+            started = time.monotonic()
+            deadline = started + self._timeout
             while not (creds.provisioned and connected and creds.ip_address and creds.password):
                 if time.monotonic() > deadline:
                     raise BluetoothError(
                         "The camera joined the Wi-Fi network but did not become reachable. Try again."
                         if creds.provisioned else "The camera did not finish its setup. Try again."
                     )
+                if not created and time.monotonic() - started > RENEW_AFTER_S:
+                    log.info("The camera does not tell its address, replacing its certificate")
+                    created = True
+                    await self._create_certificate()
+                    deadline = time.monotonic() + self._timeout
                 await asyncio.sleep(self._poll_interval)
                 creds, connected = await self._status()
         if creds.provisioned:
@@ -362,6 +428,12 @@ class COHNProvisioner:
             if create and not creds.certificate:
                 raise BluetoothError("The camera did not send its certificate. Try again.")
         return creds
+
+    async def _create_certificate(self) -> None:
+        await self._set_clock()
+        log.info("Creating the camera's certificate")
+        reply = await self._command(COHN_CREATE_CERT, number(1, 1))
+        self._check(reply, "The camera could not create its certificate.")
 
     async def _set_clock(self) -> None:
         """Set the camera's date and time.
@@ -428,6 +500,9 @@ class COHNProvisioner:
     ) -> bytes:
         reply = await self._ble.exchange(
             request, response, bytes([feature, action]) + payload,
-            reply=bytes([feature, action | RESPONSE_BIT]), timeout=timeout,
+            # Errors can come back with the request's own number
+            reply=(bytes([feature, action | RESPONSE_BIT]), bytes([feature, action])), timeout=timeout,
         )
+        if reply[1] == action:
+            raise CameraRefused(f"The camera refused that. Try again. (code {_int(_message(reply[2:]).get(1))})")
         return reply[2:]

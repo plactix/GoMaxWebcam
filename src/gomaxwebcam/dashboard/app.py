@@ -54,6 +54,7 @@ CAMERA_FAILED = "The camera did not accept that. Check that it is on and not sho
 
 #: Stored when no certificate is known, so the camera's identity is not checked
 NO_CERTIFICATE = "none"
+REJOIN_TRIES = 4    # A second or more each, until the camera answers over Wi-Fi
 
 # Directory containing static frontend files (index.html, etc.)
 STATIC_DIR = Path(__file__).parent / "static"
@@ -934,41 +935,18 @@ def create_app(
 
     @app.post("/api/ble/auto-connect")
     async def ble_auto_connect(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
-        """Read the Wi-Fi access of a camera that was set up before, over Bluetooth."""
-        from gomaxwebcam.ble.cohn import COHNProvisioner
+        """Wake a camera that was set up before, put it back on the Wi-Fi, and use it."""
         from gomaxwebcam.ble.gatt_client import BluetoothError
         from gomaxwebcam.ble.remote import connect_to, find_camera
-        from gomaxwebcam.transport.cohn_persistence import StoredCOHNCredentials
 
         try:
             await release_bluetooth(request.app)
             camera = await find_camera()
             client = await connect_to(camera.address)
             try:
-                creds = await COHNProvisioner(client).get_credentials()
+                ip, info = await _connect_known_camera(request, client, camera.serial_suffix or "GoPro")
             finally:
                 await client.disconnect()
-
-            if not creds.password:
-                raise BluetoothError("This camera has not joined your Wi\u2011Fi yet. Use First time below.")
-            ip = creds.ip_address
-            if ip.count(".") != 3 or ip.endswith(".") or ip == "0.0.0.0":
-                from gomaxwebcam.transport.cohn import find_gopro_on_network
-                ip = await find_gopro_on_network(5.0) or ""
-            if not ip:
-                raise BluetoothError(
-                    "Could not find the camera on your network. Is it on the same Wi\u2011Fi as this PC?"
-                )
-
-            error, info = await _verify_and_use(request, StoredCOHNCredentials(
-                ip_address=ip,
-                username=creds.username,
-                password=creds.password,
-                certificate=creds.certificate or NO_CERTIFICATE,
-                camera_serial=camera.serial_suffix or "GoPro",
-            ))
-            if error:
-                raise BluetoothError(error)
         except BluetoothError as e:
             return JSONResponse(content={"ok": False, "error": str(e)})
         except Exception as e:
@@ -1177,6 +1155,52 @@ async def _remote_call(request: Request, action: Callable[[Any], Awaitable[Any]]
     return JSONResponse(content={
         "ok": True, "connected": remote.connected, "camera_name": remote.camera_name, **(result or {}),
     })
+
+
+async def _connect_known_camera(request: Request, client, serial: str) -> tuple[str, dict]:
+    """Return the address and info of a camera set up before. Raises BluetoothError."""
+    from gomaxwebcam.ble.cohn import COHNProvisioner
+    from gomaxwebcam.ble.gatt_client import BluetoothError
+    from gomaxwebcam.transport.cohn import find_gopro_on_network
+    from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore, StoredCOHNCredentials
+
+    async def use(creds, ip: str) -> tuple[str, dict]:
+        return await _verify_and_use(request, StoredCOHNCredentials(
+            ip_address=ip, username=creds.username, password=creds.password,
+            certificate=creds.certificate or NO_CERTIFICATE, camera_serial=serial,
+        ))
+
+    camera = COHNProvisioner(client)
+    creds = await camera.get_credentials()
+    if not creds.password:
+        raise BluetoothError("This camera has not joined your Wi\u2011Fi yet. Use First time below.")
+    ip = creds.ip_address
+    if ip.count(".") == 3 and not ip.endswith(".") and ip != "0.0.0.0":
+        error, info = await use(creds, ip)
+    else:
+        if not await camera.rejoin_wifi():
+            raise BluetoothError(
+                "The camera is not on your network now. "
+                "Use First time below to put it on the same Wi\u2011Fi as this PC."
+            )
+        # It often does not tell its address now, but routers mostly give the same one again
+        saved = [c.ip_address for c in CohnCredentialStore().list_cameras() if c.password == creds.password]
+        ip = (saved[-1] if saved else await find_gopro_on_network(5.0)) or ""
+        error, info = "No address", {}
+        for _ in range(REJOIN_TRIES if ip else 0):
+            error, info = await use(creds, ip)
+            if not error:
+                break
+            await asyncio.sleep(1.0)
+    if error:
+        # New access makes the camera tell its address
+        log.info("Asking the camera for new access: %s", error)
+        creds = await camera.get_credentials(create=True, renew=True)
+        ip = creds.ip_address
+        error, info = await use(creds, ip)
+    if error:
+        raise BluetoothError(error)
+    return ip, info
 
 
 async def _verify_and_use(request: Request, creds) -> tuple[str, dict]:

@@ -25,6 +25,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, Callable
 
+from gomaxwebcam.ble.scanner import seen_devices
 from gomaxwebcam.ble.uuids import (
     COMMAND_REQUEST_UUID,
     COMMAND_RESPONSE_UUID,
@@ -54,6 +55,14 @@ RESPONSE_TIMEOUT_S = 15.0
 
 class BluetoothError(Exception):
     """Something went wrong over Bluetooth. The text is meant for the user."""
+
+
+class NoAnswer(BluetoothError):
+    """The camera did not answer in time."""
+
+
+class CameraRefused(BluetoothError):
+    """The camera answered with an error."""
 
 
 class GoProBLEClient:
@@ -92,7 +101,7 @@ class GoProBLEClient:
     @property
     def is_connected(self) -> bool:
         if self._client is not None:
-            return getattr(self._client, "is_connected", self._connected)
+            return bool(self._client.is_connected)  # bleak before 1.0 returns a wrapper
         return self._connected
 
     @property
@@ -115,7 +124,7 @@ class GoProBLEClient:
             from bleak import BleakClient
 
             self._client = BleakClient(
-                self._address,
+                seen_devices.pop(self._address, self._address),  # Once: a retry searches again
                 timeout=timeout,
             )
 
@@ -302,10 +311,10 @@ class GoProBLEClient:
         request_uuid: str,
         response_uuid: str,
         data: bytes,
-        reply: bytes,
+        reply: bytes | tuple[bytes, ...],
         timeout: float = RESPONSE_TIMEOUT_S,
     ) -> bytes:
-        """Send a request and return the reply that starts with the given bytes.
+        """Send a request and return the reply that starts with the given bytes, or one of them.
 
         The camera also sends messages nobody asked for on the same
         characteristics, so the next message is not always the reply.
@@ -337,7 +346,7 @@ class GoProBLEClient:
         try:
             return await asyncio.wait_for(asyncio.shield(future), timeout)
         except asyncio.TimeoutError:
-            raise BluetoothError("The camera did not answer over Bluetooth.") from None
+            raise NoAnswer("The camera did not answer over Bluetooth.") from None
 
     async def _write_packets(self, uuid: str, data: bytes) -> None:
         if not self.is_connected or self._client is None:
@@ -531,8 +540,9 @@ class GoProBLEClient:
 
         GoPro BLE fragmentation protocol:
           - First chunk: header byte + payload
-            - If total length fits in 5 bits: header = length, payload follows
-            - If total length > 31: header bit 5 set, next 2 bytes = length
+            - If everything fits in this packet: header = length, payload follows
+            - Otherwise: header bit 5 set, 13-bit length in 2 bytes. A HERO13 refuses
+              the second packet of a message with the short header (GATT error 209)
           - Continuation chunks: header byte (0x80) + payload
         """
         if not data:
@@ -542,7 +552,7 @@ class GoProBLEClient:
         chunks: list[bytes] = []
 
         # Build first chunk with length header
-        if total_len <= 0x1F:
+        if total_len <= min(0x1F, self._mtu - 1):
             # Short header: length in lower 5 bits
             header = bytes([total_len & 0x1F])
             max_first_payload = self._mtu - 1
