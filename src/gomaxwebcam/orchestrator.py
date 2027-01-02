@@ -63,6 +63,7 @@ from typing import Any, AsyncGenerator, Awaitable, Callable, Coroutine, Optional
 from fastapi import FastAPI
 
 from gomaxwebcam.camera_manager import CameraManager
+from gomaxwebcam.camera_preview import CameraPreview
 from gomaxwebcam.dashboard.status_tracker import CameraStatusTracker
 from gomaxwebcam.events import EventBus, cohn_reprovision_event
 from gomaxwebcam.pipeline.frame_pipeline import FramePipeline, PipelineConfig
@@ -97,6 +98,7 @@ class AppOrchestrator:
         self._bus = event_bus
         self._camera_manager = camera_manager
         self._transport_manager = transport_manager
+        self.preview = CameraPreview(transport_manager)
         self._status_tracker = status_tracker
 
         # Pipeline reference (set when streaming starts)
@@ -345,6 +347,7 @@ class AppOrchestrator:
 
         log.info("AppOrchestrator stopping...")
         self._running = False
+        await self.preview.stop()
 
         try:
             await self._transport_manager.finish_starting()
@@ -469,10 +472,14 @@ class AppOrchestrator:
         if running:
             self.run_in_background(self._transport_manager.reconnect(), "turn-on")
             return
+        self.preview.wake()
         await self._transport_manager.suspend()
-        pipeline, self._pipeline = self._pipeline, None
+        pipeline = self._pipeline
         if pipeline is not None:
-            await pipeline.stop()
+            await pipeline.stop()  # First, because the preview needs its port
+        if self._pipeline is not pipeline or not self._transport_manager.suspended:
+            return  # Turned on again in the meantime
+        self._pipeline = None
         self._camera_manager.set_pipeline(None)
         if self._status_tracker is not None:
             self._status_tracker.set_pipeline(None)
@@ -586,6 +593,7 @@ class AppOrchestrator:
         self._transport_manager.on_transport_switch = self._on_transport_switch
         self._transport_manager.on_freeze = self._on_freeze
         self._transport_manager.on_unfreeze = self._on_unfreeze
+        self._transport_manager.on_resume = self.preview.stop
         log.debug("TransportManager callbacks wired")
 
     async def _on_transport_switch(

@@ -106,10 +106,34 @@ def test_basic_and_advanced_view():
 def test_webcam_and_camera_control_are_separate():
     out = run("""
       out.first = d.task; d.setTask('camera'); out.nothing_sent = posts.length;
-      d.camState.encoding = true; out.recording = d.recordingNow();
-      d.camState.encoding = false; d.remote.recording = true; out.remote = d.recordingNow();
     """)
-    assert out == {"first": "webcam", "nothing_sent": 0, "recording": True, "remote": True}
+    assert out == {"first": "webcam", "nothing_sent": 0}
+
+
+def test_one_record_button_for_every_connection():
+    """It uses the cable or Wi-Fi when the camera answers there, else Bluetooth."""
+    out = run("""
+      const sent = () => { const p = posts.filter(p => /shutter|remote.command/.test(p[0])).at(-1); return p[0] + (p[1].includes('record') ? ' record' : ''); };
+      out.none = [d.link(), d.canCommand(), d.recordState()];
+      d.remote.connected = true; d.remote.mode = 'photo';
+      out.bluetooth = [d.link(), d.canCommand(), d.currentMode(), d.recordState()];
+      d.toggleRecord(); out.over_bluetooth = sent(); d.remote.busy = false;
+      d.status.off = true; d.camState.reachable = true; d.activeGroup = 1000;
+      out.network = [d.link(), d.canCommand(), d.currentMode(), d.recordState()];
+      d.toggleRecord(); out.over_network = sent(); d.busy = false;
+      d.status.off = false; d.status.transport = 'USB';
+      d.presetGroups = [{ id: 1002 }, { id: 7 }, { id: 1000 }, { id: 1001 }]; out.modes = d.modes().map(m => m.name);
+      out.webcam = [d.canCommand(), d.recordState()];
+    """)
+    assert out == {
+        "none": ["", False, "Not connected"],
+        "bluetooth": ["bluetooth", True, "Photo", "Ready to take a photo"],
+        "over_bluetooth": "/api/ble/remote/command record",
+        "network": ["network", True, "Video", "Ready to record"],
+        "over_network": "/api/camera/shutter/start",
+        "modes": ["Video", "Photo", "Time lapse", "Other"],
+        "webcam": [False, "Not while the webcam is on"],
+    }
 
 
 def test_choices_come_from_the_camera():

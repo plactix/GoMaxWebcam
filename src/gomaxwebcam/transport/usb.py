@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 import sys
 import time
 from typing import Any
@@ -60,6 +61,16 @@ WRONG_USB_MODE_MESSAGE = (
 )
 
 
+def _has_network_for(ip: str) -> bool:
+    """True if this PC has an address in the camera's USB network. Sends nothing."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect((ip, 9))
+        except OSError:
+            return False
+        return probe.getsockname()[0].rpartition(".")[0] == ip.rpartition(".")[0]
+
+
 class USBTransport(HttpTransport):
     """USB-NCM transport for GoPro cameras.
 
@@ -93,6 +104,7 @@ class USBTransport(HttpTransport):
         self._host_override = camera_host_override()
         self._camera_ip: str | None = None
         self._device_info: Any = None  # GoProDeviceInfo from USB enumeration
+        self._was_silent = False  # Plugged in, but its network did not answer
 
     # ------------------------------------------------------------------
     # Transport ABC implementation
@@ -167,6 +179,8 @@ class USBTransport(HttpTransport):
         self._set_state(TransportState.CONNECTING)
 
         try:
+            if self._was_silent and not _has_network_for(self._gopro.ip_address):
+                raise ConnectionError(f"The camera at {self._gopro.ip_address} is not responding.")
             await asyncio.wait_for(self._gopro.open(), timeout=CONNECT_TIMEOUT_S)
         except asyncio.TimeoutError:
             error = "The camera took too long to respond."
@@ -181,6 +195,7 @@ class USBTransport(HttpTransport):
             self._stats.last_error = None
             self._connected_at = time.monotonic()
             self._consecutive_failures = 0
+            self._was_silent = False
             self._set_state(TransportState.CONNECTED)
             log.info("USB connection established (camera=GoPro@%s)", self._camera_ip)
             return True
@@ -189,6 +204,7 @@ class USBTransport(HttpTransport):
         if self._device_info is not None and "not responding" in error:
             # Windows sees the camera but its network interface is silent.
             error = WRONG_USB_MODE_MESSAGE
+            self._was_silent = True
         self._stats.last_error = error
         self._set_state(TransportState.ERROR)
         return False

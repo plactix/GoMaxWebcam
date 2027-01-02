@@ -857,6 +857,10 @@ def create_app(
     async def stop_recording(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
         return await _camera_call(request, "stop_recording")
 
+    @app.post("/api/camera/highlight")
+    async def highlight(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        return await _camera_call(request, "highlight")
+
     @app.get("/api/camera/presets")
     async def get_presets(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
         return await _camera_call(request, "get_presets")
@@ -873,7 +877,11 @@ def create_app(
 
     @app.get("/api/camera/state")
     async def camera_state(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
-        return await _camera_call(request, "get_state")
+        answer = await _camera_call(request, "get_state")
+        preview = _preview(request)
+        if preview is not None:
+            preview.camera_answered(answer.status_code == 200)
+        return answer
 
     @app.get("/api/camera/recording-settings")
     async def recording_settings(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
@@ -979,11 +987,16 @@ def create_app(
 
     @app.post("/api/camera/sleep")
     async def sleep_camera(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
-        return await _camera_call(request, "sleep")
+        answer = await _camera_call(request, "sleep")
+        if answer.status_code == 200 and _preview(request) is not None:
+            _preview(request).sleep()
+        return answer
 
     @app.post("/api/ble/wake")
     async def ble_wake(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
         """Wake a sleeping camera. Connecting over Bluetooth is enough."""
+        if _preview(request) is not None:
+            _preview(request).wake()
         return await _remote_call(request, lambda remote: _wake(remote))
 
     # -- Bluetooth remote --
@@ -1011,6 +1024,8 @@ def create_app(
         command = (await request.json()).get("command")
         if command not in COMMANDS:
             return JSONResponse(status_code=400, content={"ok": False, "error": "Unknown command"})
+        if command == "sleep" and _preview(request) is not None:
+            _preview(request).sleep()
         return await _remote_call(request, lambda remote: remote.command(command))
 
     @app.post("/api/camera/zoom")
@@ -1066,13 +1081,19 @@ def create_app(
 
         This is the exact image GoMaxWebcam is sending to the virtual camera
         (i.e. what Zoom/Teams/OBS see), so the dashboard's Live Preview shows
-        the real feed rather than a separate GoPro preview stream. Returns 503
+        the real feed. While the webcam is off it is the camera's own preview. Returns 503
         when no frame is available yet (pipeline not streaming).
         """
         orch = getattr(request.app.state, "orchestrator", None)
         pipeline = getattr(orch, "pipeline", None) if orch else None
         sink = getattr(pipeline, "vcam_sink", None) if pipeline else None
         frame = getattr(sink, "last_frame", None) if sink else None
+        preview = _preview(request) if pipeline is None else None
+        if preview is not None:
+            frame = preview.watch()
+        if frame is None and preview is not None:
+            reason = {"ok": False, "error": preview.error, "asleep": preview.asleep}
+            return JSONResponse(status_code=503, content=reason)
         if frame is None:
             return JSONResponse(
                 status_code=503,
@@ -1221,6 +1242,13 @@ async def _wake(remote: Any) -> None:
     await remote.connect()
     await asyncio.sleep(2)  # The camera needs a moment, and sleeps again if we leave too early
     await remote.disconnect()
+
+
+def _preview(request: Request) -> Any:
+    """The camera's own preview, or None while the webcam is on."""
+    orch = getattr(request.app.state, "orchestrator", None)
+    manager = getattr(orch, "transport_manager", None)
+    return orch.preview if getattr(manager, "suspended", False) is True else None
 
 
 async def _remote_call(request: Request, action: Callable[[Any], Awaitable[Any]]) -> JSONResponse:

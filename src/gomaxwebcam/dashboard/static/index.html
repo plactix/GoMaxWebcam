@@ -183,7 +183,8 @@ progress::-moz-progress-bar { background: var(--ink); }
 .live-view img { width: 100%; height: 100%; object-fit: contain; grid-area: 1 / 1; }
 .live-view.empty { grid-template-rows: auto; height: auto; min-height: var(--pic); overflow: visible; }
 .live-stage.still { position: static; }
-.live-view.short { min-height: 0; }
+.picture-note { z-index: 1; display: flex; align-items: center; gap: 16px; max-width: calc(100% - 32px); padding: 12px 16px; border-radius: var(--radius-in); background: rgba(0, 0, 0, .78); }
+.lamp.recording { background: var(--bad); animation: blink 1.2s ease-in-out infinite; }
 .live-badge { position: absolute; top: 12px; left: 12px; display: flex; align-items: center; gap: 8px; padding: 4px 11px; border-radius: 8px; background: rgba(0, 0, 0, .72); font-size: 14px; }
 .start { display: grid; justify-items: center; gap: 16px; padding: 24px; text-align: center; max-width: 640px; }
 .start ol { padding-left: 22px; text-align: left; line-height: 1.6; }
@@ -191,7 +192,7 @@ progress::-moz-progress-bar { background: var(--ink); }
 .start .equal { width: 100%; }
 
 .task { display: grid; gap: var(--gap); }
-.task[hidden] { display: none; }
+.task[hidden], .btn[hidden] { display: none; }
 #controls { scroll-margin-top: calc(var(--bar) + var(--pic) + 24px); }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 8px; }
 .tile {
@@ -392,8 +393,8 @@ kbd { min-width: 34px; padding: 3px 10px; border-radius: 6px; background: var(--
     <div class="status" role="status">
       <span class="lamp" :class="status.state"></span>
       <div class="status-text">
-        <h1 x-text="status.state_label"></h1>
-        <p class="muted" x-text="status.hint"></p>
+        <h1 x-text="starting() ? 'Turning the webcam on…' : status.state_label"></h1>
+        <p class="muted" x-text="starting() ? 'This takes a few seconds.' : status.hint"></p>
       </div>
       <button class="btn primary" x-show="status.output_available === false && driver.can_install" @click="installDriver()" :disabled="driver.busy"
               x-text="driver.busy ? 'Waiting for Windows…' : 'Install virtual camera'"></button>
@@ -413,26 +414,20 @@ kbd { min-width: 34px; padding: 3px 10px; border-radius: 6px; background: var(--
     </div>
 
     <!-- The picture. Stays in view while scrolling through the controls. -->
-    <div class="live-stage" :class="{ still: !status.transport }">
-      <div class="live-view" :class="{ empty: !status.transport, short: !status.transport && task === 'camera' }">
-        <img x-ref="liveImg" x-show="status.transport && liveReady" alt="The picture other apps receive from your GoPro">
-        <span class="muted" x-show="status.transport && !liveReady">Waiting for the first picture…</span>
-        <span class="live-badge" x-show="status.transport && liveReady">
-          <span class="lamp" :class="status.hidden || status.paused ? '' : status.state"></span>
-          <span x-text="status.hidden ? 'Hidden' : status.paused ? 'Paused' : status.state === 'streaming' ? 'Live' : 'Last picture'"></span>
+    <div class="live-stage" :class="{ still: !hasPicture() }">
+      <div class="live-view" :class="{ empty: !hasPicture() && !status.off }">
+        <img x-ref="liveImg" x-show="hasPicture() && liveReady" alt="What your GoPro sees">
+        <span class="muted" x-show="hasPicture() && !liveReady && !preview.error">Waiting for the first picture…</span>
+        <span class="live-badge" x-show="hasPicture() && liveReady">
+          <span class="lamp" :class="pictureLamp()"></span>
+          <span x-text="pictureLabel()"></span>
         </span>
-
-        <div class="start" x-show="status.off">
-          <p x-text="recordingNow() ? 'The camera is recording. Stop that before you turn the webcam on.'
-                   : task === 'camera' ? 'The webcam is off, so the camera is free to record and take photos.'
-                   : 'You can still record, take photos and look at what is on the camera.'"></p>
-          <div class="equal">
-            <button class="btn primary" @click="setRunning(true)" :disabled="busy || recordingNow()">Turn webcam on</button>
-            <button class="btn" @click="openMedia()">See photos and videos</button>
-          </div>
+        <div class="picture-note" x-show="status.off && !preview.fresh && preview.error" role="status">
+          <span x-text="preview.error"></span>
+          <button class="btn" x-show="preview.asleep && wireless.available" @click="wakeCamera()">Wake camera</button>
         </div>
 
-        <div class="start" x-show="!status.transport && !status.off && sseConnected && task === 'webcam'">
+        <div class="start" x-show="!hasPicture() && sseConnected && task === 'webcam'">
           <h2>Connect your GoPro</h2>
           <ol>
             <li>Turn it on.</li>
@@ -445,8 +440,8 @@ kbd { min-width: 34px; padding: 3px 10px; border-radius: 6px; background: var(--
           </div>
           <p class="muted" x-text="usbMessage || 'The picture appears here by itself once the camera is found.'" role="status"></p>
         </div>
-        <div class="start" x-show="!status.transport && !status.off && sseConnected && task === 'camera'">
-          <p>No camera is connected by cable or Wi&#8209;Fi. The Bluetooth remote below works without either.</p>
+        <div class="start" x-show="!hasPicture() && sseConnected && task === 'camera'">
+          <p>No camera is connected by cable or Wi&#8209;Fi. Recording below also works over Bluetooth, which is too slow for a picture.</p>
         </div>
       </div>
     </div>
@@ -457,9 +452,9 @@ kbd { min-width: 34px; padding: 3px 10px; border-radius: 6px; background: var(--
         <button class="btn" data-off @click="togglePause()" :disabled="!status.transport" :aria-pressed="status.paused" x-text="status.paused ? 'Resume' : 'Pause'" title="Other apps keep a still picture"></button>
         <button class="btn" data-off @click="toggleVisibility()" :disabled="!status.transport" :aria-pressed="status.hidden" x-text="status.hidden ? 'Show picture' : 'Hide picture'" title="Other apps see black"></button>
         <button class="btn adv" data-off @click="reconnect()" :disabled="!status.transport" title="Start the connection again">Reconnect</button>
-        <button class="btn" @click="setRunning(status.off)" :disabled="busy || (status.off && recordingNow())" x-text="status.off ? 'Turn webcam on' : 'Turn webcam off'" title="Off ends the camera's webcam mode, so that it can cool down and charge"></button>
+        <button class="btn" :class="{ primary: status.off }" @click="setRunning(status.off)" :disabled="busy || (status.off && recordingNow())" x-text="status.off ? 'Turn webcam on' : 'Turn webcam off'" title="Off ends the camera's webcam mode, so that it can cool down and charge"></button>
       </div>
-      <div class="grid-2" x-show="status.transport">
+      <div class="grid-2" x-show="status.transport || status.off">
         <div role="group" aria-labelledby="sizeLabel">
           <div class="label" id="sizeLabel">Picture size</div>
           <div class="tiles">
@@ -494,56 +489,64 @@ kbd { min-width: 34px; padding: 3px 10px; border-radius: 6px; background: var(--
 
     <!-- CAMERA CONTROL: recording, photos and everything about the camera itself -->
     <div class="task" id="controls" :hidden="task !== 'camera'">
-      <div class="notice notice-bar" x-show="status.transport" role="status">
-        <span><strong>The webcam is on.</strong> A GoPro cannot record or take photos while it is a webcam.</span>
-        <button class="btn primary" @click="setRunning(false)" :disabled="busy">Turn webcam off</button>
+      <div class="notice notice-bar" x-show="status.transport || status.off" role="status">
+        <span x-show="!status.off"><strong>The webcam is on.</strong> A GoPro cannot record or take photos while it is a webcam.</span>
+        <span x-show="status.off"><strong>The webcam is off.</strong> <span x-text="recordingNow() ? 'Stop the recording before you turn it on.' : 'The camera can record and take photos.'"></span></span>
+        <button class="btn" :class="{ primary: !status.off }" @click="setRunning(status.off)" :disabled="busy || (status.off && recordingNow())" x-text="status.off ? 'Turn webcam on' : 'Turn webcam off'"></button>
       </div>
 
-      <div class="grid-2" x-show="status.transport || status.off">
+      <div class="grid-2" x-show="status.transport || status.off || wireless.available">
         <section class="card">
           <h2>Record to the memory card</h2>
           <div class="record">
-            <button class="record-btn" :class="{ recording: camState.encoding }" @click="toggleRecord()"
-                    :disabled="busy || (!status.off && !camState.encoding)" :aria-label="camState.encoding ? 'Stop recording' : photoMode() ? 'Take photo' : 'Start recording'"><span></span></button>
+            <button class="record-btn" :class="{ recording: recordingNow() }" @click="toggleRecord()"
+                    :disabled="!canCommand() && !(link() && recordingNow())" :aria-label="recordingNow() ? 'Stop recording' : photoMode() ? 'Take photo' : 'Start recording'"><span></span></button>
             <div>
-              <div x-text="camState.encoding ? 'Recording' : !status.off ? 'Not while the webcam is on' : photoMode() ? 'Ready to take a photo' : 'Ready to record'"></div>
-              <div class="muted nums" x-text="camState.encoding ? formatDuration(camState.videoDuration) : 'Saved on the camera, not on this computer.'"></div>
+              <div x-text="recordState()"></div>
+              <div class="muted nums" x-text="camState.encoding && link() === 'network' ? formatDuration(camState.videoDuration) : 'Saved on the camera, not on this computer.'"></div>
             </div>
           </div>
-          <div class="seg" x-show="presetGroups.length" role="group" aria-label="Mode">
-            <template x-for="group in presetGroups" :key="group.id">
-              <button :aria-pressed="group.id === activeGroup" :disabled="busy || !status.off || camState.encoding" @click="loadPresetGroup(group.id)" x-text="groupName(group.id)"></button>
+          <div class="seg" x-show="modes().length" role="group" aria-label="Mode">
+            <template x-for="m in modes()" :key="m.name">
+              <button :aria-pressed="m.name === currentMode()" :disabled="!canCommand() || recordingNow()" @click="setMode(m)" x-text="m.name"></button>
             </template>
           </div>
-          <div class="grid-2" x-show="recording.settings.length">
+          <div class="grid-2" x-show="link() === 'network' && recording.settings.length">
             <template x-for="setting in recording.settings" :key="setting.id">
               <div>
                 <label :for="'rec' + setting.id" x-text="setting.name"></label>
-                <select :id="'rec' + setting.id" :disabled="busy || recording.busy || !status.off" @change="setRecording(setting.id, $event.target.value)">
+                <select :id="'rec' + setting.id" :disabled="!canCommand() || recording.busy || recordingNow()" @change="setRecording(setting.id, $event.target.value)">
                   <template x-for="o in setting.options" :key="o.id"><option :value="o.id" :selected="o.id === setting.value" x-text="o.name"></option></template>
                 </select>
               </div>
             </template>
           </div>
-          <p class="muted" x-show="recording.settings.length && !status.off">Turn the webcam off to record or to change these.</p>
-          <p class="muted" x-show="recording.error" x-text="recording.error" role="status"></p>
-          <button class="btn wide foot" x-show="!recording.settings.length" @click="loadRecording()" :disabled="recording.busy"
-                  x-text="recording.busy ? 'Asking the camera…' : 'Show recording settings'"></button>
+          <p class="muted" x-show="recording.error && link() === 'network'" x-text="recording.error" role="status"></p>
+          <div x-show="remote.error" role="alert" class="error-note" x-text="remote.error"></div>
+          <button class="btn wide foot" x-show="!link() && wireless.available" :disabled="remote.busy" @click="remoteCall('connect')"
+                  x-text="remote.busy ? 'Connecting…' : 'Connect with Bluetooth'"></button>
+          <div class="equal foot" x-show="link()">
+            <button class="btn" :disabled="!recordingNow()" @click="highlight()" title="Marks this moment in the recording">Mark highlight</button>
+            <button class="btn" :hidden="link() !== 'network' || recording.settings.length > 0" @click="loadRecording()" :disabled="recording.busy"
+                    x-text="recording.busy ? 'Asking the camera…' : 'Show settings'"></button>
+          </div>
         </section>
 
         <section class="card">
           <h2>Camera</h2>
           <dl class="facts nums">
-            <dt>Model</dt><dd x-text="cameraInfo.model_name || 'GoPro'"></dd>
+            <dt>Connected over</dt><dd x-text="linkName()"></dd>
+            <dt>Model</dt><dd x-text="cameraInfo.model_name || remote.camera_name || 'GoPro'"></dd>
             <dt>Firmware</dt><dd x-text="cameraInfo.firmware_version || '–'"></dd>
-            <dt>Battery</dt><dd x-text="camState.battery >= 0 ? camState.battery + '%' : '–'"></dd>
+            <dt>Battery</dt><dd x-text="batteryText()"></dd>
             <dt>Space left</dt><dd x-text="camState.remainingSpaceGb || '–'"></dd>
             <dt>Video time left</dt><dd x-text="formatDuration(camState.remainingVideoTime)"></dd>
           </dl>
           <div class="equal foot">
-            <button class="btn" @click="sleepCamera()" title="Turns the camera off">Sleep</button>
+            <button class="btn" :disabled="!link()" @click="sleepCamera()" title="Turns the camera off">Sleep</button>
             <button class="btn" x-show="wireless.available" @click="wakeCamera()" title="Uses Bluetooth">Wake</button>
-            <button class="btn" @click="if(confirm('Restart the camera?')) rebootCamera()">Restart</button>
+            <button class="btn" @click="if(confirm('Restart the camera?')) rebootCamera()" :disabled="link() !== 'network'">Restart</button>
+            <button class="btn" x-show="remote.connected" :disabled="remote.busy" @click="remoteCall('disconnect')" title="Ends the Bluetooth connection, so that the GoPro app can use it">Disconnect</button>
           </div>
         </section>
       </div>
@@ -555,7 +558,7 @@ kbd { min-width: 34px; padding: 3px 10px; border-radius: 6px; background: var(--
           <template x-for="group in presetGroups" :key="'sub-' + group.id">
             <div class="tiles" x-show="group.id === activeGroup">
               <template x-for="preset in group.presets" :key="preset.id">
-                <button class="btn" style="padding:8px 6px" :disabled="busy || !status.off || camState.encoding" @click="loadPreset(preset.id)" x-text="preset.title"></button>
+                <button class="btn" style="padding:8px 6px" :disabled="!canCommand() || recordingNow()" @click="loadPreset(preset.id)" x-text="preset.title"></button>
               </template>
             </div>
           </template>
@@ -570,37 +573,6 @@ kbd { min-width: 34px; padding: 3px 10px; border-radius: 6px; background: var(--
           </div>
         </section>
       </div>
-
-      <!-- The same controls over Bluetooth -->
-      <section class="card" id="bluetooth-remote" x-show="wireless.available">
-        <h2>Bluetooth remote</h2>
-        <div class="grid-2">
-          <div class="record">
-            <button class="record-btn" :class="{ recording: remote.recording }" @click="remoteCommand(remote.recording ? 'stop' : 'record')"
-                    :disabled="!remote.connected || remote.busy || (!!status.transport && !remote.recording)"
-                    :aria-label="remote.recording ? 'Stop recording over Bluetooth' : remote.mode === 'photo' ? 'Take photo over Bluetooth' : 'Record over Bluetooth'"><span></span></button>
-            <div>
-              <div x-text="remote.busy && !remote.connected ? 'Connecting…' : !remote.connected ? 'Not connected' : remote.recording ? 'Recording' : status.transport ? 'Not while the webcam is on' : remote.mode === 'photo' ? 'Ready to take a photo' : 'Ready to record'"></div>
-              <div class="muted nums" x-text="remote.connected ? (remote.camera_name || 'GoPro') + (remote.battery != null ? ' · ' + remote.battery + '% battery' : '') : 'Works without a cable or Wi‑Fi, and wakes the camera.'"></div>
-            </div>
-          </div>
-          <div class="stack" style="gap:8px;align-content:center">
-            <button class="btn wide" x-show="!remote.connected" :disabled="remote.busy" @click="remoteCall('connect')"
-                    x-text="remote.busy ? 'Connecting…' : 'Connect remote'"></button>
-            <div class="seg" x-show="remote.connected" role="group" aria-label="Mode over Bluetooth">
-              <template x-for="m in [['video', 'Video'], ['photo', 'Photo'], ['timelapse', 'Time lapse']]" :key="m[0]">
-                <button :disabled="remote.busy || remote.recording || !!status.transport" :aria-pressed="remote.mode === m[0]" @click="remoteCommand(m[0])" x-text="m[1]"></button>
-              </template>
-            </div>
-            <div class="equal" x-show="remote.connected">
-              <button class="btn" :disabled="remote.busy || !remote.recording" @click="remoteCommand('highlight')" title="Marks this moment in the recording">Highlight</button>
-              <button class="btn" :disabled="remote.busy" @click="remoteCommand('sleep')" title="Turns the camera off">Sleep</button>
-              <button class="btn" :disabled="remote.busy" @click="remoteCall('disconnect')">Disconnect</button>
-            </div>
-          </div>
-        </div>
-        <div x-show="remote.error" role="alert" class="error-note" x-text="remote.error"></div>
-      </section>
     </div>
   </div>
 
@@ -1259,7 +1231,7 @@ function dashboard() {
     // ── Status ──
     status: {
       state: 'connecting', state_label: 'Starting…',
-      hint: '', off: false, paused: false, hidden: false, output_available: null,
+      hint: '', off: false, control_over: '', paused: false, hidden: false, output_available: null,
       camera_model: null, battery: null,
       resolution: null, transport: null,
     },
@@ -1271,6 +1243,8 @@ function dashboard() {
     driver: { can_install: false, busy: false },
     wireless: { available: true, command: '' },
     task: 'webcam',  // or 'camera': what is under the picture
+    preview: { fresh: false, at: 0, error: '', asleep: false },  // the picture while the webcam is off
+    changing: false,  // between turning the webcam on and its first picture
     remote: { connected: false, busy: false, error: '', camera_name: '', battery: null, recording: false, mode: '' },
     _remoteTimer: null,
     update: { busy: false, text: '', url: '' },
@@ -1305,7 +1279,7 @@ function dashboard() {
 
     // ── Camera Control ──
     cameraInfo: {},
-    camState: { encoding: false, videoDuration: 0, battery: -1, remainingPhotos: 0, remainingVideoTime: 0, remainingSpaceGb: '', mode: '', connected: false },
+    camState: { encoding: false, videoDuration: 0, battery: -1, remainingPhotos: 0, remainingVideoTime: 0, remainingSpaceGb: '', mode: '', connected: false, reachable: false },
     showRawSettings: false,
     showManualConnect: false,
     diagRawSettings: {},
@@ -1393,19 +1367,24 @@ function dashboard() {
     // ── Live picture on the Overview page ──
     _refreshLive() {
       var self = this;
-      if (this._liveBusy || document.hidden || this.page !== 'home' || !this.status.transport) return;
+      if (this._liveBusy || document.hidden || this.page !== 'home' || !this.hasPicture()) return;
+      if (!this.status.transport && !this.status.off) return;  // Between two connections: keep the last picture
+      if (this.status.off && !this.preview.fresh && Date.now() - this.preview.at < 400) return;  // None yet: ask less often
       this._liveBusy = true;
       this._frame().then(function (blob) {
         var old = self._liveUrl;
         self._liveUrl = URL.createObjectURL(blob);
         self.$refs.liveImg.src = self._liveUrl;
         self.liveReady = true;
+        self.preview = { fresh: true, at: Date.now(), error: '', asleep: false };
         if (old) URL.revokeObjectURL(old);
-      }).catch(function () {}).finally(function () { self._liveBusy = false; });
+      }).catch(function (e) { self.preview = { fresh: false, at: Date.now(), error: e.message, asleep: e.asleep === true }; }).finally(function () { self._liveBusy = false; });
     },
     _frame() {
+      var self = this;
       return fetch('/api/preview/frame.jpg', { headers: apiHeaders(), cache: 'no-store' }).then(function (res) {
         if (res.ok) return res.blob();
+        if (self.status.off) return res.json().then(function (d) { var e = new Error(d.error || ''); e.asleep = d.asleep; throw e; });
         throw new Error(res.status === 503 ? 'No live video yet.' : 'Live preview is unavailable right now.');
       });
     },
@@ -1423,7 +1402,15 @@ function dashboard() {
       }).catch(function (e) { self._toast(e.message, 'error', 8000); })
         .finally(function () { self.driver.busy = false; });
     },
+    // While the webcam starts, the last picture stays instead of the steps for connecting
+    _keepPicture() {
+      var self = this;
+      this.changing = true;
+      clearTimeout(this._keepTimer);
+      this._keepTimer = setTimeout(function () { self.changing = false; if (!self.hasPicture()) self.liveReady = false; }, 20000);
+    },
     setRunning(on) {
+      if (on) this._keepPicture();
       this._act('/api/camera/webcam', { running: on }, on ? 'Turning the webcam on…' : 'Webcam off');
     },
     checkUpdate() {
@@ -1479,7 +1466,58 @@ function dashboard() {
       this.task = task;
       if (task === 'camera') this._loadControls();
     },
-    _canControl() { return !!this.status.transport || (this.status.off && this.page === 'home' && this.task === 'camera'); },
+    _canControl() { return !!this.status.transport || (this.status.off && this.page === 'home'); },
+    hasPicture() { return !!this.status.transport || !!this.status.off || this.changing; },
+    starting() { return this.changing && !this.status.transport && !this.status.off; },
+    pictureLabel() {
+      var s = this.status;
+      if (s.off) return !this.preview.fresh ? 'Last picture' : this.recordingNow() ? 'Recording' : 'Webcam off';
+      return s.hidden ? 'Hidden' : s.paused ? 'Paused' : s.state === 'streaming' ? 'Live' : 'Last picture';
+    },
+    pictureLamp() {
+      if (this.status.off) return this.preview.fresh && this.recordingNow() ? 'recording' : '';
+      return this.status.hidden || this.status.paused ? '' : this.status.state;
+    },
+    // How commands reach the camera: over the cable or Wi-Fi when possible, else over Bluetooth
+    link() {
+      if (this.status.transport || (this.status.off && this.camState.reachable)) return 'network';
+      return this.remote.connected ? 'bluetooth' : '';
+    },
+    linkName() {
+      var net = this.status.transport || this.status.control_over;
+      var names = this.link() === 'network' ? [net ? this.transportLabel(net) : 'Cable or Wi‑Fi'] : [];
+      if (this.remote.connected) names.push('Bluetooth');
+      return names.join(' and ') || 'Not connected';
+    },
+    canCommand() { return !!this.link() && !this.status.transport && !this.busy && !this.remote.busy; },
+    recordState() {
+      if (!this.link()) return this.remote.busy ? 'Connecting…' : 'Not connected';
+      if (this.recordingNow()) return 'Recording';
+      if (this.status.transport) return 'Not while the webcam is on';
+      return this.photoMode() ? 'Ready to take a photo' : 'Ready to record';
+    },
+    modes() {
+      if (this.link() === 'bluetooth') return [{ name: 'Video', id: 'video' }, { name: 'Photo', id: 'photo' }, { name: 'Time lapse', id: 'timelapse' }];
+      var self = this;
+      var order = ['Video', 'Photo', 'Time lapse'];  // Each camera lists them in its own order
+      return this.presetGroups.map(function (g) { return { name: self.groupName(g.id), id: g.id }; })
+        .sort(function (a, b) { return (order.indexOf(a.name) + 9) % 9 - (order.indexOf(b.name) + 9) % 9; });
+    },
+    currentMode() {
+      if (this.link() === 'bluetooth') return { video: 'Video', photo: 'Photo', timelapse: 'Time lapse' }[this.remote.mode] || '';
+      return this.groupName(this.activeGroup);
+    },
+    setMode(m) {
+      if (this.link() === 'bluetooth') this.remoteCommand(m.id); else this.loadPresetGroup(m.id);
+    },
+    highlight() {
+      if (this.link() === 'bluetooth') this.remoteCommand('highlight');
+      else this._act('/api/camera/highlight', {}, 'Highlight marked');
+    },
+    batteryText() {
+      var level = this.link() === 'bluetooth' ? this.remote.battery : this.camState.battery;
+      return level != null && level >= 0 ? level + '%' : '–';
+    },
     _loadControls() {
       if (!this._canControl()) return;
       this.refreshCameraState();
@@ -1487,8 +1525,8 @@ function dashboard() {
       if (!this.presetGroups.length) this.loadPresets();
       if (!this.recording.settings.length && !this.recording.busy) this.loadRecording();
     },
-    recordingNow() { return this.camState.encoding || this.remote.recording; },
-    photoMode() { return this.groupName(this.activeGroup) === 'Photo'; },
+    recordingNow() { return this.link() === 'network' ? this.camState.encoding : this.remote.recording; },
+    photoMode() { return this.currentMode() === 'Photo'; },
 
     // ── What the camera can record ──
     loadRecording() {
@@ -1771,6 +1809,7 @@ function dashboard() {
     // ── Camera Control methods ──
     toggleRecord() {
       var self = this;
+      if (this.link() === 'bluetooth') return this.remoteCommand(this.remote.recording ? 'stop' : 'record');
       var stop = this.camState.encoding;
       this._act('/api/camera/shutter/' + (stop ? 'stop' : 'start'), {}, stop ? 'Recording stopped' : this.photoMode() ? 'Photo taken' : 'Recording started')
         .then(function () { setTimeout(function () { self.refreshCameraState(); }, 1000); });
@@ -1789,7 +1828,8 @@ function dashboard() {
       var self = this;
       if (!this._canControl()) return;
       apiGet('/api/camera/state').then(function (d) {
-        if (!d || !d.ok) return;
+        self.camState.reachable = !!(d && d.ok);
+        if (!self.camState.reachable) return;
         var s = d.status || {};
         self.camState.encoding = s.encoding === true;
         self.camState.battery = s.battery !== undefined ? s.battery : -1;
@@ -1801,7 +1841,7 @@ function dashboard() {
         var spaceKb = s.remaining_space_kb || 0;
         self.camState.remainingSpaceGb = spaceKb > 0 ? (spaceKb / 1048576).toFixed(1) + ' GB' : '–';
         self.diagRawSettings = d.settings || {};
-      }).catch(function () {});
+      }).catch(function () { self.camState.reachable = false; });
     },
     loadPresets() {
       var self = this;
@@ -1816,8 +1856,8 @@ function dashboard() {
       }).catch(function () {});
     },
     groupName(id) {
-      var names = { 1000: 'Video', 1001: 'Photo', 1002: 'Timelapse' };
-      return names[id] || { PRESET_GROUP_ID_VIDEO: 'Video', PRESET_GROUP_ID_PHOTO: 'Photo', PRESET_GROUP_ID_TIMELAPSE: 'Timelapse' }[id] || 'Other';
+      var names = { 1000: 'Video', 1001: 'Photo', 1002: 'Time lapse' };
+      return names[id] || { PRESET_GROUP_ID_VIDEO: 'Video', PRESET_GROUP_ID_PHOTO: 'Photo', PRESET_GROUP_ID_TIMELAPSE: 'Time lapse' }[id] || 'Other';
     },
     // ── Bluetooth remote ──
     remoteCall(path, body) {
@@ -1868,7 +1908,10 @@ function dashboard() {
       });
     },
     rebootCamera() { this._act('/api/camera/reboot', {}, 'The camera is restarting'); },
-    sleepCamera() { this._act('/api/camera/sleep', {}, 'The camera is going to sleep'); },
+    sleepCamera() {
+      if (this.link() === 'bluetooth') return this.remoteCommand('sleep');
+      this._act('/api/camera/sleep', {}, 'The camera is going to sleep');
+    },
     wakeCamera() {
       var self = this;
       self._toast('Waking camera via Bluetooth...', 'info');
@@ -2096,11 +2139,12 @@ function dashboard() {
         this.status.hint = d.state_hint || '';
         this.status.state = d.ui_state || 'paused';
       }
-      ['off', 'paused', 'hidden', 'output_available'].forEach(function (key) {
+      if (this.status.off && d.off === false) this._keepPicture();
+      ['off', 'paused', 'hidden', 'output_available', 'control_over'].forEach(function (key) {
         if (d[key] !== undefined) this.status[key] = d[key];
       }, this);
-      if (d.supported_resolutions !== undefined) this.supported.resolutions = d.supported_resolutions;
-      if (d.supported_fovs !== undefined) this.supported.fovs = d.supported_fovs;
+      if (d.supported_resolutions !== undefined && !d.off) this.supported.resolutions = d.supported_resolutions;
+      if (d.supported_fovs !== undefined && !d.off) this.supported.fovs = d.supported_fovs;
 
       // ── Battery: -1 means unknown ──
       if (d.battery_level !== undefined)
@@ -2113,7 +2157,8 @@ function dashboard() {
         var had = this.status.transport;
         this.status.transport = (d.transport_type && d.transport_type !== 'none') ? d.transport_type : null;
         if (had !== this.status.transport) {
-          if (!this.status.transport) this.liveReady = false;
+          if (this.status.transport) this.changing = false;
+          if (!this.hasPicture()) this.liveReady = false;
           this._onConnectionChange(!!this.status.transport);
         }
       }

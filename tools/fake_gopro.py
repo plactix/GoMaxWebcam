@@ -154,6 +154,18 @@ class FakeGoPro:
             self.webcam_status = status
             return {"status": status, "error": 0}
 
+    def start_preview(self, port: int) -> None:
+        """The picture outside webcam mode, which goes on during recordings."""
+        with self.lock:
+            if self.webcam_status == OFF:
+                self.stream_args = (7, 0, port)
+                self._start_video()
+
+    def stop_preview(self) -> None:
+        with self.lock:
+            if self.webcam_status == OFF:
+                self._stop_video()
+
     def current_status(self) -> int:
         with self.lock:
             return self.webcam_status
@@ -363,8 +375,13 @@ class _Handler(BaseHTTPRequestHandler):
         if path in ("/gopro/camera/reboot", "/gopro/camera/sleep"):
             camera.stop_webcam(OFF)
             return self._json({})
-        if path in ("/gopro/camera/control/wired_usb", "/gopro/camera/keep_alive",
-                    "/gopro/camera/stream/start", "/gopro/camera/stream/stop"):
+        if path == "/gopro/camera/stream/start":
+            camera.start_preview(int(query.get("port", 8554)))
+            return self._json({})
+        if path == "/gopro/camera/stream/stop":
+            camera.stop_preview()
+            return self._json({})
+        if path in ("/gopro/camera/control/wired_usb", "/gopro/camera/keep_alive", "/gopro/media/hilight/moment"):
             return self._json({})
         if path == "/gopro/camera/setting":
             setting, option = int(query["setting"]), int(query["option"])

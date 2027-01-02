@@ -76,7 +76,7 @@ def compute_status_info(
     if off:
         return _r(
             "Webcam is off",
-            "The camera is free to cool down and charge. Turn it on when you need it.",
+            "Other apps get no picture. The camera can record and take photos.",
             "paused",
         )
 

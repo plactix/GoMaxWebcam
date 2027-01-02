@@ -71,6 +71,7 @@ class CameraStatus:
     searching: bool = False              # Not connected, retrying by itself
     camera_present: Optional[bool] = None  # GoPro on USB (None = unknown)
     off: bool = False                    # The user turned the webcam off
+    control_over: str = ""               # Connection used for commands while it is off
     switching: bool = False              # Another connection is taking over
     connection_note: str = ""            # About the other connection, while live
     paused: bool = False
@@ -320,7 +321,7 @@ class CameraStatusTracker:
         last_error = ""
 
         searching = off = switching = False
-        connection_note = ""
+        connection_note = control_over = ""
         camera_present = None
         resolutions: tuple[str, ...] = ()
         fovs: tuple[str, ...] = ()
@@ -329,6 +330,9 @@ class CameraStatusTracker:
             searching = manager_state in ("IDLE", "RECOVERING", "FAILING_OVER")
             camera_present = self._manager.camera_present
             off = getattr(self._manager, "suspended", False) is True
+            if off:
+                control_over = next(
+                    (n for n, t in self._manager.registered_transports.items() if t.is_connected), "")
             active = self._manager.active_transport
             if active is not None:
                 self._transport = active
@@ -445,6 +449,7 @@ class CameraStatusTracker:
             off=off,
             switching=switching,
             connection_note=connection_note,
+            control_over=control_over,
             camera_present=camera_present,
             paused=paused,
             hidden=hidden,

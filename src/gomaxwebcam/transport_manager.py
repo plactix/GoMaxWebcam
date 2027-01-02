@@ -169,6 +169,10 @@ class TransportManager:
 
         #: The user turned the webcam off; nothing connects until reconnect()
         self.suspended = False
+        #: Awaited before the webcam starts again after suspend()
+        self.on_resume: Optional[Callable[[], Any]] = None
+        self._last_active = ""
+        self._reconnects = 0
 
         #: The camera is plugged in but does not answer over USB, so the
         #: current connection is kept
@@ -986,7 +990,8 @@ class TransportManager:
             for transport in self._transports.values():
                 if transport.is_connected:
                     return transport.gopro_handle
-            for name in self._config.priority:
+            # What worked last first: a cable can be plugged in and still be silent
+            for name in sorted(self._config.priority, key=lambda n: n != self._last_active):
                 transport = self._transports.get(name)
                 if transport is None or not self.suspended:
                     continue
@@ -1018,6 +1023,7 @@ class TransportManager:
             await asyncio.gather(task, return_exceptions=True)
         async with self._failover_lock:
             old_name, self._active_name = self._active_name, ""
+            self._last_active = old_name or self._last_active
             self._state = ManagerState.IDLE
             for name, transport in self._transports.items():
                 if name == old_name or transport.is_connected:
@@ -1039,8 +1045,13 @@ class TransportManager:
         if not self._running:
             return False
 
-        self.suspended = False
+        was_suspended, self.suspended = self.suspended, False
+        if was_suspended and self.on_resume is not None:
+            await self.on_resume()
+        before = self._reconnects
         async with self._failover_lock:
+            if before != self._reconnects and self._state == ManagerState.ACTIVE:
+                return True  # Another request did just this while we waited
             old_name = self._active_name
             self._state = ManagerState.FAILING_OVER
             self._trigger_freeze()
@@ -1054,6 +1065,7 @@ class TransportManager:
                 if name == old_name or transport.is_connected:
                     await self._cleanup_transport(name)
             if await self._recover_once():
+                self._reconnects += 1
                 return True
             self._enter_recovery()
             return False

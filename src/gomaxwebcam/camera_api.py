@@ -146,6 +146,11 @@ class CameraAPI:
         await self._get("/gopro/camera/shutter/start")
         return {"ok": True, "recording": True}
 
+    async def highlight(self) -> dict:
+        """Mark this moment in the running recording."""
+        await self._get("/gopro/media/hilight/moment")
+        return {"ok": True}
+
     async def stop_recording(self) -> dict:
         await self._get("/gopro/camera/shutter/stop")
         return {"ok": True, "recording": False}

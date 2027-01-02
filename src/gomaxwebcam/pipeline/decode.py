@@ -400,8 +400,8 @@ class UDPDecoder:
 
         Args:
             udp_port: UDP port for the MPEG-TS stream.
-            width: Output frame width (other sizes are scaled to it).
-            height: Output frame height (other sizes are scaled to it).
+            width: Output frame width (other sizes are scaled to it). 0 keeps the camera's.
+            height: Output frame height, likewise.
             pixel_format: Output pixel format for decoded frames. Default
                 "bgr24" matches v1's ffmpeg output and Unity Capture's native
                 format. Use "rgb24" if downstream expects RGB order.
@@ -571,8 +571,9 @@ class UDPDecoder:
 
     def _deliver(self, frame: Any) -> None:
         """Convert a decoded frame to the output size and hand it on."""
+        self.stats.source_size = (frame.width, frame.height)  # Often still unknown when the stream opens
         image = frame.reformat(
-            width=self.width, height=self.height, format=self.pixel_format,
+            width=self.width or None, height=self.height or None, format=self.pixel_format,
         ).to_ndarray()
         if self._stop_event.is_set():
             return

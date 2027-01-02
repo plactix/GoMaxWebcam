@@ -7,7 +7,11 @@
 - **Pull the cable and carry on over Wi-Fi.** While you use USB, the app checks that the camera is ready on Wi-Fi, and puts it
   there over Bluetooth if it was set up before. The Overview page says when you can unplug.
 - **Webcam or Camera control.** A switch on the Overview page separates the two jobs, because a GoPro cannot record while it is a
-  webcam. Recording, modes, zoom and the Bluetooth remote are now together under Camera control.
+  webcam. Everything about the camera itself is under Camera control, with one record button: it uses the cable or Wi-Fi, and
+  Bluetooth when the camera answers neither.
+- **The picture stays when the webcam is off**, also during recordings and in photo mode. The app then shows the camera's own
+  preview, and stops it when you close or hide the page, so that the camera can cool down.
+- Turning the webcam on and pressing Refresh USB at the same time no longer restarts the connection twice.
 - The connection order in Settings is respected when a cable is plugged in.
 - **A new look with two views.** Basic shows the picture and what you need in a call, on one screen. Advanced adds recording,
   modes, zoom, connections and diagnostics. The app remembers which one you use.
