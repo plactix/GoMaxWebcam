@@ -730,7 +730,9 @@ kbd.wide { padding: 2px 14px; }
         <li>Connect it to this PC with a USB cable that carries data. Some cables only charge.</li>
         <li>If nothing happens, open the camera's Preferences &gt; Connections &gt; USB Connection and choose <strong>GoPro Connect</strong>.</li>
       </ol>
-      <p class="muted" style="margin:14px 0 0;">Nothing to press here: this page changes by itself once the camera is found.</p>
+      <p class="muted" style="margin:14px 0 12px;">This page changes by itself once the camera is found.</p>
+      <button class="btn" @click="refreshUsb()" :disabled="usbSearching" x-text="usbSearching ? 'Searching USB…' : 'Refresh USB'"></button>
+      <p x-show="usbMessage" x-text="usbMessage" role="status" style="margin:12px 0 0;"></p>
     </div>
 
     <div class="live-grid" x-show="status.transport">
@@ -1844,6 +1846,8 @@ function dashboard() {
     manualCohnUser: 'gopro',
     manualCohnPass: '',
     bleConnecting: false,
+    usbSearching: false,
+    usbMessage: '',
     bleStatus: '',
     presetGroups: [],
     activeGroup: 0,
@@ -2179,6 +2183,17 @@ function dashboard() {
     // ── Force reconnect (R key) ──
     reconnect() {
       this._act('/api/camera/reconnect', {}, 'Reconnecting…');
+    },
+
+    // ── Look for the camera on USB now ──
+    refreshUsb() {
+      var self = this;
+      this.usbSearching = true;
+      this.usbMessage = '';
+      return apiAct('/api/usb/refresh', {})
+        .then(function (d) { self.usbMessage = d.message; })
+        .catch(function (e) { self.usbMessage = e.message; })
+        .finally(function () { self.usbSearching = false; });
     },
 
     // ── Show or blank the picture in other apps (V key) ──

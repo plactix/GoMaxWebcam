@@ -714,6 +714,34 @@ def create_app(
         log.info("Reconnect triggered via keyboard shortcut")
         return JSONResponse(content={"ok": True, "detail": "Reconnecting…"})
 
+    @app.post("/api/usb/refresh")
+    async def refresh_usb(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        """Look for a GoPro on USB now, say whether there is one, and connect to it."""
+        from gomaxwebcam.discovery import find_gopro_device
+        tm = getattr(getattr(request.app.state, "orchestrator", None), "transport_manager", None)
+        if tm is None:
+            return JSONResponse(status_code=503, content={"error": "The app is still starting."})
+        try:
+            device = await find_gopro_device()
+        except Exception as e:
+            log.error("USB search failed: %s", e, exc_info=True)
+            return JSONResponse(status_code=500, content={"error": "Could not search USB. Try again."})
+        log.info("USB refresh: %s", "GoPro found" if device else "no GoPro")
+        if device is None:
+            return JSONResponse(content={"ok": True, "found": False, "message": (
+                "This PC does not see a GoPro on USB. Check that the camera is on and not frozen, "
+                "then try another cable or USB port. Some cables only charge."
+            )})
+
+        async def connect() -> None:
+            try:
+                await tm.reconnect()
+            except Exception as e:
+                log.error("Connecting after the USB refresh failed: %s", e, exc_info=True)
+
+        request.app.state.reconnect_task = asyncio.create_task(connect(), name="usb-refresh")
+        return JSONResponse(content={"ok": True, "found": True, "message": "GoPro found on USB. Connecting\u2026"})
+
     @app.post("/api/camera/webcam")
     async def turn_webcam(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
         """Turn the webcam on or off without quitting. Body: {"running": true|false}"""

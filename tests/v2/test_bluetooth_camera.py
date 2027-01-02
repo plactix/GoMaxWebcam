@@ -419,6 +419,15 @@ def test_searching_for_a_camera_releases_the_remote(client, camera):
     assert not camera.is_connected
 
 
+def test_a_frozen_camera_is_not_called_connected(client, camera):
+    camera.frozen = True
+    with patch("gomaxwebcam.ble.remote.ALIVE_TIMEOUT_S", 0.05), \
+            patch("gomaxwebcam.ble.cohn.COHNProvisioner._network", _quick(COHNProvisioner._network)):
+        answer = client.post("/api/ble/remote/connect").json()
+    assert not answer["connected"] and "frozen" in answer["error"]
+    assert not camera.is_connected
+
+
 def test_no_camera_found(client):
     with patch("gomaxwebcam.ble.scanner.BLEScanner.scan_once", return_value=[]):
         answer = client.post("/api/ble/remote/connect").json()

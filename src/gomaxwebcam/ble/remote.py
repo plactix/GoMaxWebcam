@@ -15,7 +15,7 @@ import logging
 from typing import Any, Callable
 
 from gomaxwebcam.ble.cohn import COHNProvisioner
-from gomaxwebcam.ble.gatt_client import BluetoothError, GoProBLEClient
+from gomaxwebcam.ble.gatt_client import BluetoothError, GoProBLEClient, NoAnswer
 from gomaxwebcam.ble.scanner import BLEScanner, DiscoveredGoPro
 from gomaxwebcam.ble.uuids import (
     COMMAND_REQUEST_UUID,
@@ -37,6 +37,7 @@ STATUS_RECORDING = 10
 STATUS_BATTERY = 70
 STATUS_MODE = 96            # Active preset group
 
+ALIVE_TIMEOUT_S = 4.0
 MODES = {1000: "video", 1001: "photo", 1002: "timelapse"}
 
 # Command ID, then a length and value for every argument
@@ -78,11 +79,32 @@ async def connect_to(address: str, timeout: float = 20.0) -> GoProBLEClient:
         )
     try:
         # Otherwise the camera stays on its pairing screen
-        await COHNProvisioner(client).finish_pairing()
+        if not await COHNProvisioner(client).finish_pairing():
+            await _check_alive(client)
     except BaseException:
         await client.disconnect()
         raise
     return client
+
+
+async def _check_alive(client: GoProBLEClient) -> None:
+    """Raise BluetoothError if the camera is frozen.
+
+    A frozen HERO13 still accepts Bluetooth connections but answers nothing.
+    """
+    for _ in range(3):  # One that is waking up needs a moment
+        try:
+            await client.exchange(
+                QUERY_REQUEST_UUID, QUERY_RESPONSE_UUID, bytes([GET_STATUS, STATUS_BATTERY]),
+                reply=bytes([GET_STATUS]), timeout=ALIVE_TIMEOUT_S,
+            )
+            return
+        except NoAnswer:
+            pass
+    raise BluetoothError(
+        "The camera is frozen: it connects but does not answer. Hold its Mode button (on the side) for "
+        "10 seconds until it turns off, or take the battery out. Then turn it on and try again."
+    )
 
 
 class BluetoothRemote:

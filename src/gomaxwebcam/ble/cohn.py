@@ -233,8 +233,8 @@ class COHNProvisioner:
         on_step("certificate")
         return await self.get_credentials(create=True, renew=renew)
 
-    async def finish_pairing(self) -> None:
-        """Tell the camera that pairing is done. Not every model answers."""
+    async def finish_pairing(self) -> bool:
+        """Tell the camera that pairing is done. Returns False without an answer: not every model gives one."""
         try:
             await self._network(
                 PAIRING_FINISH, number(1, 0) + text(2, "GoMaxWebcam"),
@@ -242,6 +242,8 @@ class COHNProvisioner:
             )
         except BluetoothError as e:
             log.info("Finishing the pairing was not confirmed: %s", e)
+            return False
+        return True
 
     # -- Wi-Fi ----------------------------------------------------------
 

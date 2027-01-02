@@ -31,7 +31,7 @@ Free and open source. No account and no telemetry; the video never leaves your P
    ```
 
 3. The dashboard opens in your browser. The first time, press **Install virtual camera** and answer **Yes** when Windows asks. This is needed once.
-4. Plug in the GoPro with a USB cable that carries data and turn it on.
+4. Plug in the GoPro with a USB cable that carries data and turn it on. If nothing happens, press **Refresh USB**.
 5. In Zoom, Teams, OBS or another app, choose **GoMaxWebcam** as the camera. Restart that app if it was already open.
 
 To start the app again later, run `python -m gomaxwebcam`. Git and ffmpeg are not needed.

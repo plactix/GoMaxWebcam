@@ -57,6 +57,7 @@ class FakeBluetoothGoPro:
         self.keep_alives = 0
         self.wifi_hangs = False         # Searches start but never end
         self.hides_address = False    # As a HERO13 with older access
+        self.frozen = False             # Connects but answers nothing
         self.silent_join = False        # Never says how joining ended
         self.refused_searches = 0       # As right after waking up
         self.connections = 0
@@ -131,6 +132,8 @@ class FakeBluetoothGoPro:
     # -- Requests -------------------------------------------------------
 
     def _handle(self, channel: str, data: bytes) -> None:
+        if self.frozen:
+            return
         if channel == SETTING:
             assert data == bytes([0x5B, 1, 0x42])
             self.keep_alives += 1

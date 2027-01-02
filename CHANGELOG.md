@@ -9,6 +9,8 @@ not work on it. Fixed:
 - **The setup stopped when the camera's Wi-Fi hung.** It is restarted now, and a camera that just woke up is asked again.
 - **The setup never finished for a camera that was set up before**, here or with another app. It gets new access now if it
   does not tell its address. Other apps that use the old access need to be set up again then.
+- **New: Refresh USB** on the main screen searches USB at once and says whether this PC sees the camera.
+- **A frozen camera is named as such**, with how to restart it. It was shown as connected before.
 - **Connect with Bluetooth** wakes the camera and puts it back on your Wi-Fi, without the password. A camera does not do that
   by itself after sleeping.
 - **The app did not reconnect after a crash or a forced shutdown**, because the camera was still streaming and said "busy".
