@@ -114,22 +114,25 @@ def _apply_resource_memory_limit() -> bool:
     """
     Best-effort memory limit via the POSIX ``resource`` module.
 
-    Sets RLIMIT_AS (address space) which is the closest equivalent to
-    the Windows Job Object per-process memory limit.
+    On Linux this is RLIMIT_DATA, the memory the process can write to.
+    RLIMIT_AS also counts address space that is only reserved. Every thread
+    reserves a lot of it, so starting threads failed at a fraction of the cap.
+    Elsewhere RLIMIT_AS is the closest there is.
 
     Returns True if the limit was successfully applied, False otherwise.
     """
     try:
         import resource
 
-        soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+        kind = resource.RLIMIT_DATA if sys.platform == "linux" else resource.RLIMIT_AS
+        soft, hard = resource.getrlimit(kind)
         new_limit = RAM_LIMIT_BYTES
         # Don't exceed existing hard limit if one is already set.
         if hard != resource.RLIM_INFINITY:
             new_limit = min(new_limit, hard)
-        resource.setrlimit(resource.RLIMIT_AS, (new_limit, hard))
+        resource.setrlimit(kind, (new_limit, hard))
         _mem_logger.info(
-            "resource.RLIMIT_AS memory limit ACTIVE: %d MB (%d bytes)",
+            "resource memory limit ACTIVE: %d MB (%d bytes)",
             new_limit // (1024 * 1024), new_limit,
         )
         _RAM_LIMIT_STATE["backend"] = "resource"
@@ -151,7 +154,7 @@ def _apply_memory_limit():
     """
     Apply the best available OS-level memory limit.
 
-    Windows → Job Object.  POSIX → resource.RLIMIT_AS.  Fallback → warning.
+    Windows → Job Object.  POSIX → resource limits.  Fallback → warning.
     """
     if sys.platform == "win32":
         if _apply_job_object_memory_limit():

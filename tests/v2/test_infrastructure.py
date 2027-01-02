@@ -337,3 +337,28 @@ class TestOrchestratorFixture:
         assert orchestrator.is_running
         await orchestrator.stop()
         assert not orchestrator.is_running
+
+
+@pytest.mark.no_gopro_needed
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS does not enforce the limit")
+def test_memory_limit_stops_big_allocations_but_not_threads(ram_limit_info):
+    """Reserved but unused address space must not count: each thread reserves a lot of it."""
+    import threading
+
+    done = threading.Event()
+
+    def work():
+        bytearray(1000)
+        done.wait(30)
+
+    threads = [threading.Thread(target=work, daemon=True) for _ in range(60)]
+    try:
+        for thread in threads:
+            thread.start()
+    finally:
+        done.set()
+    for thread in threads:
+        thread.join(5)
+    if ram_limit_info["active"]:
+        with pytest.raises(MemoryError):
+            bytearray(ram_limit_info["limit_bytes"] + 1)
