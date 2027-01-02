@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.2.0 (not released yet)
+## 2.2.0
 
 - **Moving between USB and Wi-Fi no longer interrupts the picture over and over.** The app connects the new way first and only
   then lets go of the old one. A camera that is plugged in but does not answer over USB stays on Wi-Fi.
@@ -24,6 +24,7 @@
   note about the extra load. The HERO13 offers 720p and 1080p as a webcam.
 - **Keyboard shortcuts work again and can be changed** in Settings. Each key press was handled twice, so Pause, Hide, Live
   preview and Help undid themselves. They also stopped after using a dropdown.
+- **New guide for Wi-Fi and Bluetooth**, step by step, and a longer list of problems and what to do about them.
 - The page asked the camera for everything twice. It no longer does.
 - Switching to Wi-Fi by hand is no longer undone while the USB cable is plugged in.
 

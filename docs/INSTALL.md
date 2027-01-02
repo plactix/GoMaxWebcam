@@ -5,6 +5,7 @@
 - [Linux](#linux-untested)
 - [Updating and removing](#updating-and-removing)
 - [Problems](#problems)
+- [Wi-Fi and Bluetooth setup](WIRELESS.md)
 - [Testing your camera for us](#testing-your-camera-for-us)
 
 You need **Python 3.12, 3.13 or 3.14**. The app is installed from GitHub; it is not on PyPI.
@@ -90,21 +91,71 @@ from python.org with **Add python.exe to PATH** ticked, then open a new Terminal
 
 **"requires a different Python".** Your Python is older than 3.12 or newer than 3.14.
 
+Try these first, they solve most of it: turn the camera off and on, plug the cable straight into the PC, and press
+**Refresh USB** on the main screen. It says whether this PC sees the camera at all.
+
+### USB
+
 **No GoPro found.**
 - Use a cable that carries data. Many USB-C cables only charge.
 - On the camera: **Preferences > Connections > USB Connection > GoPro Connect**.
-- Plug it straight into the PC, not into a hub, and turn the camera on.
+- Plug it straight into the PC, not into a hub, and turn the camera on. Try another USB port.
+
+**The PC sees the camera, but it does not answer over USB.** This happened with our HERO13, and we do not know why.
+1. Unplug the cable.
+2. Turn the camera off completely. Take the battery out for a few seconds if you can.
+3. Turn it on, wait for its normal picture, and plug it straight into the PC.
+
+If it was set up for Wi-Fi, the picture stays on Wi-Fi meanwhile.
+
+**"The camera is frozen."** Hold its **Mode** button, on the side, for 10 seconds until it turns off, or take the battery out.
+Then turn it on again.
+
+### Picture
 
 **Connected, but no picture.**
 - If Windows asks about network access for Python, choose **Allow**. Windows treats the camera's USB link as a
   *public* network, so if it shows two boxes, tick both. To change the answer later, search Windows for
   "Allow an app through Windows Firewall".
 - Stop any recording and close open menus on the camera. Turning it off and on often helps.
+- Close other programs that use the GoPro, such as GoPro's own webcam app or OBS with a GoPro stream. Only one program can
+  receive the video, on port 8554. The log then says "already in use".
+
+**The picture lags or stutters.** Choose **720p**. Over Wi-Fi, move the camera closer to the router. Close programs that need
+a lot of computing power.
+
+**No 4K to choose.** The webcam sizes come from the camera. A HERO13 offers 720p and 1080p as a webcam. It records 4K and
+more, but only to its memory card.
+
+**The picture stands still for a few seconds** when you turn the webcam on or off, or change between USB and Wi-Fi. That is
+normal, the camera needs that time.
+
+### Recording and files
+
+**The record button cannot be pressed.** A GoPro cannot record or take photos while it is a webcam. Press
+**Turn webcam off** first, and turn it on again afterwards.
+
+**The Media page is empty.** It needs USB or Wi-Fi, Bluetooth is too slow. Check that there is a memory card in the camera.
+
+**Shortcuts do nothing.** They work only while the dashboard is in front, and not while you type in a field. See or change
+them in **Settings > Keyboard shortcuts**.
+
+### Wi-Fi and Bluetooth
+
+You do not have to pair the GoPro in Windows first. The setup and everything that can go wrong:
+[Wi-Fi and Bluetooth](WIRELESS.md).
+
+### Other apps
 
 **GoMaxWebcam is missing in Zoom, Teams or OBS.** Restart that app. If it is still missing, the dashboard shows
 **Install virtual camera** again.
 
 **"GoPro Webcam" or "GoProBridge" shows no picture.** That entry is left over from v1. Choose **GoMaxWebcam** instead.
+
+### Still not working?
+
+[Open an issue](https://github.com/plactix/GoMaxWebcam/issues) with your camera model, its firmware, your Windows version and
+what you saw. Remove anything private from logs first.
 
 **Log file.** Windows: `%LOCALAPPDATA%\GoMaxWebcam-v2\GoMaxWebcam-v2\Logs\gomaxwebcam.log`. Start the app with
 `--debug` for more detail.

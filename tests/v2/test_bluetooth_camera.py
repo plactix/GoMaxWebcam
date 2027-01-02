@@ -489,7 +489,7 @@ def test_a_woken_camera_rejoins_without_a_password(client, camera, old_access_wo
 
 def test_a_camera_that_knows_no_network_here(client, camera):
     camera.provisioned = camera.hides_address = True
-    assert "First time" in client.post("/api/ble/auto-connect").json()["error"]
+    assert "Set up the camera" in client.post("/api/ble/auto-connect").json()["error"]
 
 
 @pytest.mark.asyncio

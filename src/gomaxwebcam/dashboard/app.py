@@ -1329,7 +1329,7 @@ async def _connect_known_camera(
     camera = COHNProvisioner(client)
     creds = await camera.get_credentials()
     if not creds.password:
-        raise BluetoothError("This camera has not joined your Wi\u2011Fi yet. Use First time below.")
+        raise BluetoothError("This camera has not joined your Wi\u2011Fi yet. Press Set up the camera.")
     ip = creds.ip_address
     if ip.count(".") == 3 and not ip.endswith(".") and ip != "0.0.0.0":
         error, info = await use(creds, ip)
@@ -1337,7 +1337,7 @@ async def _connect_known_camera(
         if not await camera.rejoin_wifi():
             raise BluetoothError(
                 "The camera is not on your network now. "
-                "Use First time below to put it on the same Wi\u2011Fi as this PC."
+                "Press Set up the camera to put it on the same Wi\u2011Fi as this PC."
             )
         # It often does not tell its address now, but routers mostly give the same one again
         saved = [c.ip_address for c in CohnCredentialStore().list_cameras() if c.password == creds.password]

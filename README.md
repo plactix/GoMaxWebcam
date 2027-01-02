@@ -11,15 +11,9 @@
 *The pictures here show a test pattern instead of a real camera picture.*
 
 Plug the camera in, start the app, and choose **GoMaxWebcam** as the camera in your video app.
-Free and open source. No account and no telemetry; the video never leaves your PC.
+Free and open source. No account and no telemetry; the video never leaves your home network.
 
-- **Reconnects by itself.** If the cable or camera drops out, other apps keep seeing the last picture until the video is back.
-  With Wi-Fi set up, you can pull the USB cable and the picture goes on over Wi-Fi.
-- **Pause, hide or turn off** the picture while the call goes on.
-- **The sizes and fields of view your camera offers**, read from the camera. On a HERO13 that is 1080p and 720p.
-- **Webcam or camera control**: one switch to change from the webcam to recording and taking photos, with the picture always in view, and keyboard shortcuts you can change.
-- **Photos and videos on the camera** can be viewed and downloaded over USB or home Wi-Fi.
-- **Battery level, recording, presets and files** of the camera in the dashboard.
+[Install](#install-on-windows) · [Features](#features) · [Wi-Fi and Bluetooth setup](docs/WIRELESS.md) · [Problems](docs/INSTALL.md#problems)
 
 > GoProBridge (v1) user? See [what changed and how to upgrade](CHANGELOG.md#upgrading-from-v1-goprobridge).
 
@@ -44,15 +38,49 @@ network link inside the USB cable.
 
 macOS, Linux, a desktop shortcut, updating, removing and problems: [docs/INSTALL.md](docs/INSTALL.md).
 
+## Features
+
+**Webcam**
+- Works in Zoom, Teams, OBS and other apps that let you choose a camera.
+- The picture sizes and fields of view come from your camera. On a HERO13: 1080p and 720p; Wide, Linear, Narrow and SuperView.
+- Pause, hide or turn off the picture while the call goes on.
+- Reconnects by itself. Other apps keep seeing the last picture until the video is back.
+
+**Connections**
+- USB, without any setup on the camera.
+- Home Wi-Fi, for HERO12 and HERO13. Experimental.
+- Change between them while it runs: plug the cable in or pull it out, and the picture goes on. With Wi-Fi set up before,
+  the app says when you can unplug.
+- Bluetooth wakes the camera, puts it back on your Wi-Fi, and works as a remote control. Experimental.
+
+**Camera control**
+- One switch changes from the webcam to recording and taking photos. A GoPro cannot do both at once.
+- Record, take photos, time lapse, mark highlights, load presets, digital zoom.
+- Recording size, frames per second, lens and more. The choices come from your camera.
+- The picture stays in view while the webcam is off, also during a recording.
+- Battery, space and recording time left. Sleep, wake and restart.
+
+**Photos and videos on the camera**
+- Look at them, play videos, step through bursts, download and delete. Over USB or Wi-Fi.
+
+**Dashboard**
+- **Basic** shows what you need in a call. **Advanced** adds everything else.
+- Keyboard shortcuts that you can change. Press `?` to see them.
+- Refresh USB, diagnostics, a guided camera test, and start with Windows.
+
+![Camera control with the webcam off: the picture stays in view](docs/screenshots/control.png)
+
 ## What has been tested
 
 | | Status |
 |---|---|
-| HERO13 Black, USB, Windows 11 | Works. Tested with firmware H24.01.02.14.00, including 10 minutes without a dropped frame |
+| HERO13 Black, USB, Windows 11 | Works. Tested with firmware H24.01.02.14.00 |
 | HERO9 to HERO12, USB | Should work, they offer the same webcam interface. **Not tested yet** |
+| Video over home Wi-Fi | Experimental. Works on a HERO13 Black. HERO12 is untested |
+| Changing between USB and Wi-Fi | Works on a HERO13 Black |
+| Bluetooth | Experimental. Setup, waking and the remote work on a HERO13 Black. Connecting is slow and sometimes needs a second try |
+| Webcam sizes above 1080p | Only with a simulated camera. A HERO13 does not offer them |
 | macOS and Linux | Written for, but **untested on real hardware** |
-| Video over home Wi-Fi (HERO12, HERO13) | Experimental. Tested on a real HERO13 Black, 1080p on Windows 11. HERO12 is untested |
-| Bluetooth remote | Experimental. Tested on a real HERO13 Black. Connecting is slow while the camera streams over Wi-Fi, and sometimes needs a second try |
 
 HERO8 and older have no USB webcam interface that this app can use.
 
@@ -64,18 +92,38 @@ the report contains no serial number, Wi-Fi name, address or picture.
 
 ## Without a cable
 
-Experimental, see above. Everything is on the page **Wi-Fi and Bluetooth**, and this PC needs Bluetooth.
+Experimental, see above. This PC needs Bluetooth for the setup.
 
-- **Video over your home Wi-Fi** (HERO12 and HERO13): open the setup wizard, choose the camera, and enter the name and
-  password of the Wi-Fi this PC is on. It is needed once. Afterwards the app connects by itself
-  while the camera is on your Wi-Fi; if it slept or was off, press **Connect with Bluetooth**.
-- **Bluetooth**: the record button under **Camera control** works over Bluetooth when there is no cable or Wi-Fi: record, take
-  photos, mark highlights, change the mode, see the battery, sleep and wake. Bluetooth is too slow for a picture.
+**You do not have to pair the GoPro in Windows first.** The app finds the camera and pairs with it itself:
 
-![The Wi-Fi and Bluetooth page with the remote connected](docs/screenshots/wireless.png)
+1. Switch on Bluetooth in Windows, and close GoPro's phone app.
+2. On the camera, open **Preferences > Wireless Connections > Connect Device** (or **Pair Device**). Only the first time.
+3. In GoMaxWebcam, open **Wi-Fi and Bluetooth** and press **Set up the camera**. Choose your GoPro, then enter the name and
+   password of your home Wi-Fi.
 
-If the camera is not found, open its Preferences > Wireless Connections > Connect Device (or Pair Device), and quit
-GoPro's phone app.
+Afterwards the app connects by itself while the camera is on your Wi-Fi. If the camera slept or was off, press
+**Connect with Bluetooth**.
+
+No Wi-Fi, or another model? **Overview > Camera control > Connect with Bluetooth** works as a remote control, without a picture.
+
+![The Wi-Fi and Bluetooth page](docs/screenshots/wireless.png)
+
+All steps, and what to do when it does not work: [docs/WIRELESS.md](docs/WIRELESS.md).
+
+## If something does not work
+
+| Problem | Try this |
+|---|---|
+| No GoPro found | Use a cable that carries data, plug it straight into the PC, turn the camera on, press **Refresh USB** |
+| The camera does not answer over USB | Unplug, turn the camera fully off (battery out if you can), turn it on, plug it in again |
+| Connected, but no picture | Allow Python in Windows Firewall, and close other programs that use the GoPro |
+| GoMaxWebcam is missing in Zoom, Teams or OBS | Restart that app |
+| Cannot record | Turn the webcam off first. A GoPro cannot do both |
+| Not found over Bluetooth | Open the camera's pairing screen, close GoPro's phone app, move closer |
+| Bluetooth does not connect | Try again. Then remove the GoPro from Windows' Bluetooth devices and pair from the app |
+| The camera is frozen | Hold its Mode button for 10 seconds, or take the battery out |
+
+More: [all problems](docs/INSTALL.md#problems) and [Wi-Fi and Bluetooth](docs/WIRELESS.md#when-it-does-not-work).
 
 ## Options
 

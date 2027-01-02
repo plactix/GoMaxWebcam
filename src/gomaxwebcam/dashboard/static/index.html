@@ -221,7 +221,7 @@ progress::-moz-progress-bar { background: var(--ink); }
 /* ── Rows: text on the left, one control column on the right ── */
 .rows { display: grid; }
 .row { display: grid; grid-template-columns: minmax(0, 1fr) 200px; align-items: center; gap: 20px; min-height: 64px; padding: 10px 0; border-top: 1px solid var(--line); }
-.rows > .row:first-of-type { border-top: 0; }
+.rows > .row:first-of-type, .card > .row:first-child { border-top: 0; }
 .row .btn { width: 100%; }
 .keys { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; }
 .key-row { display: grid; grid-template-columns: minmax(0, 1fr) 118px 38px; align-items: center; gap: 8px; min-height: 54px; }
