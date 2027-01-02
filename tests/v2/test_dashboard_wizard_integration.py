@@ -284,65 +284,6 @@ class TestWizardConfirm:
         assert data["confirmed"] is False
         assert "not completed" in data["error"].lower()
 
-    @pytest.mark.asyncio
-    async def test_confirm_with_cached_credentials(
-        self, client, auth_token, wizard_state,
-    ):
-        """Confirm with cached credentials returns success."""
-        # Simulate completed provisioning
-        wizard_state.status = WizardStatus(
-            phase=WizardPhase.COMPLETE,
-            progress_pct=100,
-            message="Done",
-            camera_ip="192.168.1.100",
-        )
-
-        # Simulate cached credentials
-        mock_creds = MagicMock()
-        mock_creds.ip_address = "192.168.1.100"
-        mock_creds.username = "gopro"
-        mock_creds.camera_serial = "C3481234"
-        mock_creds.provisioned = True
-        wizard_state._last_credentials = mock_creds
-
-        resp = await client.post(f"/api/wizard/confirm?token={auth_token}")
-
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["confirmed"] is True
-        assert data["camera_ip"] == "192.168.1.100"
-        assert data["cohn_username"] == "gopro"
-
-    @pytest.mark.asyncio
-    async def test_confirm_falls_back_to_wizard_status_ip(
-        self, client, auth_token, wizard_state,
-    ):
-        """Confirm falls back to wizard status camera_ip when creds not cached."""
-        wizard_state.status = WizardStatus(
-            phase=WizardPhase.COMPLETE,
-            progress_pct=100,
-            message="Done",
-            camera_ip="192.168.1.200",
-            cohn_username="gopro_user",
-        )
-        wizard_state._last_credentials = None
-
-        # Patch CohnCredentialStore and BLEProvisioningService at their import locations
-        # (they're imported inside the endpoint function with local imports)
-        with patch(
-            "gomaxwebcam.transport.cohn_persistence.CohnCredentialStore.load_credentials",
-            side_effect=Exception("not available"),
-        ), patch(
-            "gomaxwebcam.provisioning.BLEProvisioningService.get_stored_credentials",
-            side_effect=Exception("not available"),
-        ):
-            resp = await client.post(f"/api/wizard/confirm?token={auth_token}")
-
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["confirmed"] is True
-        assert data["camera_ip"] == "192.168.1.200"
-
 
 # ---------------------------------------------------------------------------
 # Tests: Wizard status endpoint

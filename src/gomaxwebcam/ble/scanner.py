@@ -63,6 +63,7 @@ class BLEScanner:
         self._scan_timeout = scan_timeout
         self._adapter = adapter
         self._scanner = None  # BleakScanner instance, created lazily
+        self.last_error = ""  # Why the last scan_once() could not search
 
     async def scan_once(
         self,
@@ -77,6 +78,7 @@ class BLEScanner:
             List of DiscoveredGoPro instances found during the scan.
             Empty list if no GoPros found or BLE is unavailable.
         """
+        self.last_error = ""
         timeout = timeout or self._scan_timeout
         log.info("Starting BLE scan for GoPro cameras (timeout=%.1fs)", timeout)
 
@@ -125,9 +127,11 @@ class BLEScanner:
 
         except ImportError:
             log.error("bleak not installed — BLE scanning unavailable")
+            self.last_error = "The Bluetooth package is missing"
             return []
         except Exception as e:
             log.error("BLE scan failed: %s", e)
+            self.last_error = str(e) or type(e).__name__
             return []
 
     async def scan_continuous(

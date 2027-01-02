@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Callable
 
 from gomaxwebcam.ble.uuids import (
@@ -38,14 +40,18 @@ from gomaxwebcam.ble.uuids import (
 
 log = logging.getLogger("gomaxwebcam.ble.gatt_client")
 
-# BLE MTU — GoPro uses extended MTU, but we chunk to be safe
-DEFAULT_MTU = 256
+# GoPro's specification limits every packet to 20 bytes, whatever the MTU
+DEFAULT_MTU = 20
 
 # Timeout for individual GATT operations
 GATT_TIMEOUT_S = 10.0
 
 # Response wait timeout
 RESPONSE_TIMEOUT_S = 15.0
+
+
+class BluetoothError(Exception):
+    """Something went wrong over Bluetooth. The text is meant for the user."""
 
 
 class GoProBLEClient:
@@ -70,6 +76,8 @@ class GoProBLEClient:
         self._response_buffers: dict[str, bytearray] = {}
         self._response_expected_len: dict[str, int] = {}
         self._notification_handlers: dict[str, Callable] = {}
+        # Callers waiting for a particular complete message
+        self._waiters: list[tuple[str, Callable[[bytes], bool], asyncio.Future[bytes]]] = []
 
     # ------------------------------------------------------------------
     # Properties
@@ -124,7 +132,7 @@ class GoProBLEClient:
             if hasattr(self._client, "mtu_size"):
                 actual_mtu = self._client.mtu_size
                 log.info("BLE MTU: %d (requested %d)", actual_mtu, self._mtu)
-                self._mtu = min(self._mtu, actual_mtu - 3)  # ATT header
+                self._mtu = max(20, min(self._mtu, actual_mtu - 3))  # ATT header
 
             # Subscribe to notification characteristics
             await self._setup_notifications()
@@ -136,8 +144,13 @@ class GoProBLEClient:
             log.error("bleak not installed — BLE connection unavailable")
             return False
         except Exception as e:
-            log.error("BLE connection failed: %s", e)
-            self._client = None
+            log.error("BLE connection failed: %s", e or type(e).__name__)
+            client, self._client = self._client, None
+            if client is not None:
+                try:
+                    await client.disconnect()
+                except Exception as error:
+                    log.debug("Error closing a failed BLE connection: %s", error)
             self._connected = False
             return False
 
@@ -155,6 +168,10 @@ class GoProBLEClient:
                 self._connected = False
                 self._response_events.clear()
                 self._response_buffers.clear()
+                for _, _, future in self._waiters:
+                    if not future.done():
+                        future.set_exception(BluetoothError("The Bluetooth connection was closed."))
+                self._waiters.clear()
 
     # ------------------------------------------------------------------
     # Read characteristics
@@ -267,6 +284,69 @@ class GoProBLEClient:
             log.error("Write failed for %s: %s", uuid[-8:], e)
 
     # ------------------------------------------------------------------
+    # Requests and replies
+    # ------------------------------------------------------------------
+
+    async def exchange(
+        self,
+        request_uuid: str,
+        response_uuid: str,
+        data: bytes,
+        reply: bytes,
+        timeout: float = RESPONSE_TIMEOUT_S,
+    ) -> bytes:
+        """Send a request and return the reply that starts with the given bytes.
+
+        The camera also sends messages nobody asked for on the same
+        characteristics, so the next message is not always the reply.
+
+        Raises:
+            BluetoothError: Not connected, could not write, or no reply.
+        """
+        with self.listen(response_uuid, lambda message: message.startswith(reply)) as answer:
+            await self._write_packets(request_uuid, data)
+            return await self.wait(answer, timeout)
+
+    @contextmanager
+    def listen(self, uuid: str, match: Callable[[bytes], bool]) -> Iterator[asyncio.Future[bytes]]:
+        """Catch the first complete message that matches, from now on."""
+        future: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
+        entry = (uuid, match, future)
+        self._waiters.append(entry)
+        try:
+            yield future
+        finally:
+            if entry in self._waiters:
+                self._waiters.remove(entry)
+            if future.done() and not future.cancelled():
+                future.exception()  # Marks it as seen
+            future.cancel()
+
+    async def wait(self, future: asyncio.Future[bytes], timeout: float) -> bytes:
+        """Wait for a message caught by listen()."""
+        try:
+            return await asyncio.wait_for(asyncio.shield(future), timeout)
+        except asyncio.TimeoutError:
+            raise BluetoothError("The camera did not answer over Bluetooth.") from None
+
+    async def _write_packets(self, uuid: str, data: bytes) -> None:
+        if not self.is_connected or self._client is None:
+            raise BluetoothError("The camera is not connected over Bluetooth.")
+        try:
+            for chunk in self._fragment(data):
+                await asyncio.wait_for(
+                    self._client.write_gatt_char(uuid, chunk, response=True), GATT_TIMEOUT_S,
+                )
+        except Exception as e:
+            log.warning("BLE write to %s failed: %s", uuid[-8:], e or type(e).__name__)
+            raise BluetoothError("Could not send to the camera over Bluetooth.") from e
+
+    def _deliver(self, uuid: str, message: bytes) -> None:
+        for waiting_uuid, match, future in list(self._waiters):
+            if waiting_uuid == uuid and not future.done() and match(message):
+                future.set_result(message)
+
+    # ------------------------------------------------------------------
     # Notification handling
     # ------------------------------------------------------------------
 
@@ -314,8 +394,9 @@ class GoProBLEClient:
 
         GoPro BLE fragmentation protocol:
           Start packet:  header byte encodes total message length
-            - Bit 5 (0x20) clear: lower 5 bits = total length, payload at byte 1
-            - Bit 5 (0x20) set:   bytes 1-2 = 16-bit big-endian length, payload at byte 3
+            - Bits 6-5 = 00: lower 5 bits = total length, payload at byte 1
+            - Bits 6-5 = 01: lower 5 bits and byte 1 = 13-bit length, payload at byte 2
+            - Bits 6-5 = 10: bytes 1-2 = 16-bit length, payload at byte 3
           Continuation:  bit 7 (0x80) set, payload at byte 1
 
         We track expected length and signal completion only when all bytes arrive.
@@ -336,7 +417,10 @@ class GoProBLEClient:
 
         if not is_continuation:
             self._response_buffers[uuid] = bytearray()
-            if header & 0x20:
+            if header & 0x40:
+                self._response_expected_len[uuid] = int.from_bytes(data[1:3], "big")
+                self._response_buffers[uuid].extend(data[3:])
+            elif header & 0x20:
                 # Extended length: high bits in header[0:4], low byte in data[1]
                 expected = ((header & 0x1F) << 8) | (data[1] & 0xFF) if len(data) > 1 else 0
                 self._response_expected_len[uuid] = expected
@@ -358,6 +442,8 @@ class GoProBLEClient:
             event = self._response_events.get(uuid)
             if event is not None:
                 event.set()
+            self._response_expected_len[uuid] = 0  # Delivered once only
+            self._deliver(uuid, bytes(self._response_buffers[uuid][:expected]))
 
     async def _write_and_wait(
         self,

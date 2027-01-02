@@ -36,7 +36,7 @@ import re
 import secrets
 import sys
 from pathlib import Path
-from typing import Any, AsyncGenerator, Optional
+from typing import Any, AsyncGenerator, Awaitable, Callable, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -60,9 +60,9 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 
 def _wireless_available() -> bool:
-    """Whether the optional packages for the experimental Wi-Fi setup are there."""
+    """Whether the Bluetooth package is there. The Windows .exe build leaves it out."""
     from importlib.util import find_spec
-    return all(find_spec(name) is not None for name in ("bleak", "open_gopro"))
+    return find_spec("bleak") is not None
 
 
 def create_app(
@@ -109,6 +109,7 @@ def create_app(
     app.state.event_bus = event_bus
     app.state.auth_token = auth_token
     app.state.wizard = wizard_state
+    app.state.bluetooth = None  # BluetoothRemote, once it is used
 
     # -- Auth dependency --
 
@@ -629,7 +630,7 @@ def create_app(
             },
             "wireless": _wireless_available(),
             "wireless_command": "" if getattr(sys, "frozen", False)
-            else f'"{sys.executable}" -m pip install open-gopro bleak',
+            else f'"{sys.executable}" -m pip install bleak',
             "transport_status": tm_status,
         })
 
@@ -893,29 +894,35 @@ def create_app(
 
     @app.post("/api/ble/wake")
     async def ble_wake(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
-        """Wake camera from sleep via BLE connection."""
-        try:
-            from gomaxwebcam.ble.gatt_client import GoProBLEClient
-            from gomaxwebcam.ble.scanner import BLEScanner
+        """Wake a sleeping camera. Connecting over Bluetooth is enough."""
+        return await _remote_call(request, lambda remote: _wake(remote))
 
-            scanner = BLEScanner(scan_timeout=8.0)
-            gopros = await scanner.scan_once(timeout=5.0)
-            named = [g for g in gopros if "GoPro" in g.name]
-            if not named:
-                return JSONResponse(content={"ok": False, "error": "No GoPro found via BLE. Camera may be fully powered off."})  # noqa: E501
+    # -- Bluetooth remote --
 
-            client = GoProBLEClient(address=named[0].address)
-            if not await client.connect(timeout=15.0):
-                return JSONResponse(content={"ok": False, "error": "BLE connection failed"})
+    @app.get("/api/ble/remote")
+    async def ble_remote(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        remote = request.app.state.bluetooth
+        if remote is None or not remote.connected:
+            return JSONResponse(content={"ok": True, "connected": False})
+        return await _remote_call(request, lambda remote: remote.status())
 
-            # Connection itself wakes the camera — wait a moment
-            import asyncio
-            await asyncio.sleep(2)
-            await client.disconnect()
+    @app.post("/api/ble/remote/connect")
+    async def ble_remote_connect(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        return await _remote_call(request, lambda remote: remote.connect())
 
-            return JSONResponse(content={"ok": True, "camera_name": named[0].name})
-        except Exception as e:
-            return JSONResponse(content={"ok": False, "error": str(e)})
+    @app.post("/api/ble/remote/disconnect")
+    async def ble_remote_disconnect(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        await release_bluetooth(request.app)
+        return JSONResponse(content={"ok": True, "connected": False})
+
+    @app.post("/api/ble/remote/command")
+    async def ble_remote_command(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
+        """Run one command of ble/remote.py. Body: {"command": "record"}"""
+        from gomaxwebcam.ble.remote import COMMANDS
+        command = (await request.json()).get("command")
+        if command not in COMMANDS:
+            return JSONResponse(status_code=400, content={"ok": False, "error": "Unknown command"})
+        return await _remote_call(request, lambda remote: remote.command(command))
 
     @app.post("/api/camera/zoom")
     async def set_zoom(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
@@ -927,80 +934,47 @@ def create_app(
 
     @app.post("/api/ble/auto-connect")
     async def ble_auto_connect(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
-        """BLE scan → pair → GATT connect → read COHN status → store credentials.
+        """Read the Wi-Fi access of a camera that was set up before, over Bluetooth."""
+        from gomaxwebcam.ble.cohn import COHNProvisioner
+        from gomaxwebcam.ble.gatt_client import BluetoothError
+        from gomaxwebcam.ble.remote import connect_to, find_camera
+        from gomaxwebcam.transport.cohn_persistence import StoredCOHNCredentials
 
-        If COHN IP from BLE is incomplete, falls back to mDNS discovery.
-        """
         try:
-            from gomaxwebcam.ble.cohn import COHNProvisioner
-            from gomaxwebcam.ble.gatt_client import GoProBLEClient
-            from gomaxwebcam.ble.scanner import BLEScanner
-            from gomaxwebcam.transport.cohn_persistence import StoredCOHNCredentials
-
-            # Step 1: BLE scan
-            scanner = BLEScanner(scan_timeout=5.0)
-            gopros = await scanner.scan_once(timeout=5.0)
-            named = [g for g in gopros if "GoPro" in g.name]
-            if not named:
-                return JSONResponse(content={"ok": False, "error": "No GoPro found via Bluetooth. Make sure it's powered on."})  # noqa: E501
-
-            target = named[0]
-            log.info("BLE auto-connect: found %s @ %s", target.name, target.address)
-
-            # Step 2: GATT connect (includes pairing)
-            client = GoProBLEClient(address=target.address)
-            if not await client.connect(timeout=20.0):
-                return JSONResponse(content={"ok": False, "error": "Bluetooth could not connect. On the camera, open Preferences > Connections > Connect Device and try again."})  # noqa: E501
-
+            await release_bluetooth(request.app)
+            camera = await find_camera()
+            client = await connect_to(camera.address)
             try:
-                # Step 3: Query COHN status
-                provisioner = COHNProvisioner(ble_client=client)
-                creds = await provisioner.get_status()
-
-                if not creds.password:
-                    return JSONResponse(content={
-                        "ok": False,
-                        "error": "This camera has not joined your Wi\u2011Fi yet. Use First time below.",
-                    })
-
-                # Step 4: Validate/fix IP address
-                ip = creds.ip_address or ""
-                # BLE sometimes returns a truncated address: ask the network
-                if not ip or ip.count(".") < 3 or ip.endswith("."):
-                    from gomaxwebcam.transport.cohn import find_gopro_on_network
-                    ip = await find_gopro_on_network(5.0) or ""
-
-                if not ip or ip.count(".") < 3:
-                    return JSONResponse(content={
-                        "ok": False,
-                        "error": "Could not find the camera on your network. Is it on the same Wi\u2011Fi as this PC?",
-                    })
-
-                stored = StoredCOHNCredentials(
-                    ip_address=ip,
-                    username=creds.username,
-                    password=creds.password,
-                    certificate=creds.certificate or NO_CERTIFICATE,
-                    camera_serial=target.serial_suffix or "GoPro",
-                )
-                error, cam_info = await _verify_and_use(request, stored)
-                if error:
-                    return JSONResponse(content={"ok": False, "error": error})
-
-                return JSONResponse(content={
-                    "ok": True,
-                    "ip": ip,
-                    "username": creds.username,
-                    "ssid": creds.ssid,
-                    "camera_name": target.name,
-                    "model": cam_info.get("model_name", "GoPro"),
-                })
+                creds = await COHNProvisioner(client).get_credentials()
             finally:
                 await client.disconnect()
 
+            if not creds.password:
+                raise BluetoothError("This camera has not joined your Wi\u2011Fi yet. Use First time below.")
+            ip = creds.ip_address
+            if ip.count(".") != 3 or ip.endswith(".") or ip == "0.0.0.0":
+                from gomaxwebcam.transport.cohn import find_gopro_on_network
+                ip = await find_gopro_on_network(5.0) or ""
+            if not ip:
+                raise BluetoothError("Could not find the camera on your network. Is it on the same Wi\u2011Fi as this PC?")
+
+            error, info = await _verify_and_use(request, StoredCOHNCredentials(
+                ip_address=ip,
+                username=creds.username,
+                password=creds.password,
+                certificate=creds.certificate or NO_CERTIFICATE,
+                camera_serial=camera.serial_suffix or "GoPro",
+            ))
+            if error:
+                raise BluetoothError(error)
+        except BluetoothError as e:
+            return JSONResponse(content={"ok": False, "error": str(e)})
         except Exception as e:
-            log.error("BLE auto-connect failed: %s", e, exc_info=True)
+            log.error("Bluetooth connection failed: %s", e, exc_info=True)
             return JSONResponse(content={"ok": False, "error": "Could not connect over Bluetooth. Is Bluetooth on?"})
+        return JSONResponse(content={
+            "ok": True, "ip": ip, "camera_name": camera.name, "model": info.get("model_name", "GoPro"),
+        })
 
     @app.post("/api/cohn/credentials")
     async def set_cohn_credentials(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
@@ -1170,6 +1144,37 @@ def create_app(
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     return app
+
+
+async def release_bluetooth(app: FastAPI) -> None:
+    """Close the Bluetooth remote: a connected camera cannot be found or used otherwise."""
+    if app.state.bluetooth is not None:
+        await app.state.bluetooth.disconnect()
+
+
+async def _wake(remote: Any) -> None:
+    if remote.connected:
+        return  # Awake already, and in use
+    await remote.connect()
+    await asyncio.sleep(2)  # The camera needs a moment, and sleeps again if we leave too early
+    await remote.disconnect()
+
+
+async def _remote_call(request: Request, action: Callable[[Any], Awaitable[Any]]) -> JSONResponse:
+    """Run something on the Bluetooth remote and answer with its state."""
+    from gomaxwebcam.ble.gatt_client import BluetoothError
+    from gomaxwebcam.ble.remote import BluetoothRemote
+
+    remote = request.app.state.bluetooth
+    if remote is None:
+        remote = request.app.state.bluetooth = BluetoothRemote()
+    try:
+        result = await action(remote)
+    except BluetoothError as e:
+        return JSONResponse(content={"ok": False, "error": str(e), "connected": remote.connected})
+    return JSONResponse(content={
+        "ok": True, "connected": remote.connected, "camera_name": remote.camera_name, **(result or {}),
+    })
 
 
 async def _verify_and_use(request: Request, creds) -> tuple[str, dict]:

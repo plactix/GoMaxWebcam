@@ -182,18 +182,11 @@ class TestInvalidateCredentials:
         store.remove_credentials.assert_called_once_with("1234")
         assert result is True
 
-    def test_invalidate_empty_serial_returns_false(self):
+    def test_invalidate_empty_serial_returns_false(self, tmp_path):
         """invalidate_credentials with empty serial returns False."""
         from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore
 
-        store = CohnCredentialStore.__new__(CohnCredentialStore)
-        store._db_path = MagicMock()
-        store.remove_credentials = MagicMock()
-
-        result = store.invalidate_credentials("")
-
-        store.remove_credentials.assert_not_called()
-        assert result is False
+        assert CohnCredentialStore(tmp_path / "db.json").invalidate_credentials("") is False
 
 
 # ---------------------------------------------------------------------------

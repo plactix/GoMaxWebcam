@@ -1,0 +1,297 @@
+"""Wi-Fi setup and remote control against a simulated Bluetooth camera."""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+pytest.importorskip("open_gopro", reason="GoPro's message definitions have no build for this Python")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from gomaxwebcam.ble.cohn import COHNProvisioner  # noqa: E402
+from gomaxwebcam.ble.gatt_client import BluetoothError, GoProBLEClient  # noqa: E402
+from gomaxwebcam.ble.remote import COMMANDS, MODES, BluetoothRemote, connect_to  # noqa: E402
+from gomaxwebcam.ble.scanner import DiscoveredGoPro  # noqa: E402
+from gomaxwebcam.dashboard.app import create_app  # noqa: E402
+from gomaxwebcam.provisioning import BLEProvisioningService, ProvisionPhase  # noqa: E402
+from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore  # noqa: E402
+
+from .fake_ble_gopro import FakeBluetoothGoPro  # noqa: E402
+
+pytestmark = pytest.mark.no_gopro_needed
+
+CAMERA = DiscoveredGoPro(address="AA:BB", name="GoPro 1234", rssi=-50, serial_suffix="1234")
+
+
+@pytest.fixture
+def camera():
+    fake = FakeBluetoothGoPro()
+    with patch("bleak.BleakClient", fake):
+        yield fake
+
+
+async def connected(timeout: float = 2.0) -> COHNProvisioner:
+    return COHNProvisioner(await connect_to("AA:BB"), timeout=timeout, poll_interval=0.01)
+
+
+# -- Setup ---------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_first_setup_returns_everything_needed(camera):
+    steps = []
+    creds = await (await connected()).provision("Home", "secret", steps.append)
+    assert creds.is_complete and creds.provisioned
+    assert (creds.ip_address, creds.username, creds.password) == ("192.168.1.50", "gopro", "cam-password")
+    assert creds.certificate == camera.certificate      # Over 1000 bytes, in 20-byte packets
+    assert camera.joined == "Home"
+    assert steps == ["wifi", "certificate"]
+
+
+@pytest.mark.asyncio
+async def test_existing_access_is_kept(camera):
+    """Other apps may use the camera's password too, so it must not be replaced."""
+    camera.provisioned = True
+    await (await connected()).provision("Home", "secret")
+    assert (0xF1, 0x67) not in camera.requests
+
+
+@pytest.mark.asyncio
+async def test_finds_the_network_on_a_later_page(camera):
+    camera.decoys = 45
+    networks = await (await connected()).scan_wifi()
+    assert len(networks) == 46 and networks[-1].ssid == "Home"
+    assert camera.requests.count((0x02, 0x03)) == 3
+
+
+@pytest.mark.asyncio
+async def test_known_network_uses_the_saved_password(camera):
+    camera.networks, camera.saved_networks = {"Home": "saved"}, {"Home"}
+    await (await connected()).join_wifi("Home", "anything")
+    assert (0x02, 0x05) not in camera.requests and camera.joined == "Home"
+
+
+@pytest.mark.asyncio
+async def test_known_network_with_a_changed_password(camera):
+    camera.saved_networks = {"Home"}
+    await (await connected()).join_wifi("Home", "secret")
+    assert camera.joined == "Home"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ssid, password, setup, text", [
+    ("Home", "wrong", {}, "password is not right"),
+    ("home", "secret", {}, "cannot see that Wi-Fi network"),
+    ("Home", "secret", {"unsupported": {"Home"}}, "security type"),
+    ("Home", "secret", {"polls_until_online": 10_000}, "did not become reachable"),
+    ("Home", "secret", {"silent": {(0x02, 0x02)}}, "did not answer"),
+])
+async def test_problems_are_explained(camera, ssid, password, setup, text):
+    for name, value in setup.items():
+        setattr(camera, name, value)
+    provisioner = await connected(timeout=0.3)
+    with patch.object(GoProBLEClient.exchange, "__defaults__", (0.3,)), \
+            patch("gomaxwebcam.ble.cohn.COHNProvisioner._network", _quick(COHNProvisioner._network)), \
+            pytest.raises(BluetoothError, match=text):
+        await provisioner.provision(ssid, password)
+
+
+def _quick(original):
+    async def call(self, action, payload=b"", **kwargs):
+        return await original(self, action, payload, **{**kwargs, "timeout": 0.3})
+    return call
+
+
+@pytest.mark.asyncio
+async def test_older_cameras_may_ignore_the_optional_steps(camera):
+    camera.silent = {(0x03, 0x01)}
+    with patch("gomaxwebcam.ble.cohn.COHNProvisioner._network", _quick(COHNProvisioner._network)):
+        assert (await (await connected()).provision("Home", "secret")).is_complete
+
+
+@pytest.mark.asyncio
+async def test_reading_access_of_a_camera_without_it(camera):
+    creds = await (await connected()).get_credentials()
+    assert not creds.provisioned and not creds.password
+    assert camera.requests == [(0xF5, 0x6F)]            # Changed nothing
+
+
+# -- Service -------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_service_saves_the_access_and_disconnects(camera, tmp_path):
+    path, progress = tmp_path / "cohn_db.json", []
+    with patch("gomaxwebcam.provisioning.find_camera", return_value=CAMERA):
+        creds = await BLEProvisioningService(path).provision("Home", "secret", on_progress=progress.append)
+    assert creds.camera_serial == "1234"
+    assert CohnCredentialStore(path).load_credentials("1234").ip_address == "192.168.1.50"
+    assert not camera.is_connected
+    assert [p.phase for p in progress][-1] is ProvisionPhase.COMPLETE
+    percents = [p.progress_pct for p in progress]
+    assert percents == sorted(percents)
+
+
+@pytest.mark.asyncio
+async def test_service_reports_a_failure_and_saves_nothing(camera, tmp_path):
+    path, progress = tmp_path / "cohn_db.json", []
+    service = BLEProvisioningService(path)
+    assert await service.provision("Home", "wrong", "AA:BB", on_progress=progress.append) is None
+    assert progress[-1].phase is ProvisionPhase.FAILED and "password" in progress[-1].error
+    assert not path.exists() and not camera.is_connected
+
+
+@pytest.mark.asyncio
+async def test_cancelling_disconnects(camera, tmp_path):
+    camera.polls_until_online = 10_000
+    service = BLEProvisioningService(tmp_path / "cohn_db.json")
+    task = asyncio.create_task(service.provision("Home", "secret", "AA:BB"))
+    while not camera.provisioned:
+        await asyncio.sleep(0.01)
+    service.cancel()
+    assert await asyncio.wait_for(task, 2) is None
+    assert not camera.is_connected
+
+
+# -- Remote --------------------------------------------------------------
+
+
+def make_remote(**kwargs) -> BluetoothRemote:
+    async def find():
+        return CAMERA
+    return BluetoothRemote(find=find, **kwargs)
+
+
+def test_commands_match_gopro_s_numbers():
+    from open_gopro.models.constants import CmdId
+    from open_gopro.models.proto import EnumPresetGroup
+    assert {name: CmdId(data[0]).name for name, data in COMMANDS.items()} == {
+        "record": "SET_SHUTTER", "stop": "SET_SHUTTER", "highlight": "TAG_HILIGHT", "sleep": "SLEEP",
+        "video": "LOAD_PRESET_GROUP", "photo": "LOAD_PRESET_GROUP", "timelapse": "LOAD_PRESET_GROUP",
+    }
+    assert {EnumPresetGroup.Name(number): name for number, name in MODES.items()} == {
+        "PRESET_GROUP_ID_VIDEO": "video", "PRESET_GROUP_ID_PHOTO": "photo", "PRESET_GROUP_ID_TIMELAPSE": "timelapse",
+    }
+
+
+@pytest.mark.asyncio
+async def test_remote_controls_the_camera(camera):
+    remote = make_remote()
+    await remote.connect()
+    assert await remote.status() == {"recording": False, "battery": 87, "mode": "video"}
+    await remote.command("record")
+    assert (await remote.status())["recording"] is True
+    await remote.command("highlight")
+    await remote.command("stop")
+    await remote.command("photo")
+    assert await remote.status() == {"recording": False, "battery": 87, "mode": "photo"}
+    await remote.command("sleep")
+    assert camera.asleep and not remote.connected
+
+
+@pytest.mark.asyncio
+async def test_remote_says_why_a_webcam_does_not_record(camera):
+    camera.webcam = True
+    remote = make_remote()
+    await remote.connect()
+    with pytest.raises(BluetoothError, match="while it is a webcam"):
+        await remote.command("record")
+    await remote.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_remote_keeps_the_camera_awake_and_notices_when_it_leaves(camera):
+    remote = make_remote(keep_alive_interval=0.01)
+    await remote.connect()
+    await asyncio.sleep(0.15)
+    assert camera.keep_alives >= 3 and remote.connected
+    camera.is_connected = False
+    await asyncio.sleep(0.1)
+    assert not remote.connected and remote.camera_name == ""
+
+
+# -- Dashboard -----------------------------------------------------------
+
+
+@pytest.fixture
+def client(camera):
+    app = create_app(auth_token="t")
+    with patch("gomaxwebcam.ble.scanner.BLEScanner.scan_once", return_value=[CAMERA]), \
+            TestClient(app, headers={"Authorization": "Bearer t"}) as test_client:
+        yield test_client
+
+
+def test_dashboard_remote(client, camera):
+    assert client.get("/api/ble/remote").json() == {"ok": True, "connected": False}
+    answer = client.post("/api/ble/remote/connect").json()
+    assert answer["connected"] and answer["camera_name"] == "GoPro 1234"
+    assert client.post("/api/ble/remote/command", json={"command": "record"}).json()["ok"]
+    assert client.get("/api/ble/remote").json()["recording"] is True
+    assert client.post("/api/ble/remote/command", json={"command": "format"}).status_code == 400
+    assert client.post("/api/ble/remote/disconnect").json()["connected"] is False
+    assert not camera.is_connected
+
+
+def test_dashboard_command_without_a_connection(client):
+    answer = client.post("/api/ble/remote/command", json={"command": "record"}).json()
+    assert answer["ok"] is False and "not connected" in answer["error"]
+
+
+def test_dashboard_wake(client, camera):
+    camera.asleep = True
+    with patch("gomaxwebcam.dashboard.app.asyncio.sleep"):
+        assert client.post("/api/ble/wake").json()["ok"]
+    assert not camera.asleep and not camera.is_connected
+
+
+def test_searching_for_a_camera_releases_the_remote(client, camera):
+    """A connected camera does not show up in searches."""
+    client.post("/api/ble/remote/connect")
+    found = client.post("/api/wizard/scan", json={"timeout_s": 2}).json()
+    assert [c["serial_suffix"] for c in found["cameras"]] == ["1234"]
+    assert not camera.is_connected
+
+
+def test_no_camera_found(client):
+    with patch("gomaxwebcam.ble.scanner.BLEScanner.scan_once", return_value=[]):
+        answer = client.post("/api/ble/remote/connect").json()
+    assert answer["ok"] is False and "No GoPro found" in answer["error"]
+
+
+def test_bluetooth_needs_the_token(camera):
+    with TestClient(create_app(auth_token="t")) as anonymous:
+        assert anonymous.post("/api/ble/remote/connect").status_code in (401, 403)
+        assert anonymous.post("/api/ble/remote/command", json={"command": "stop"}).status_code in (401, 403)
+
+
+def test_bluetooth_off_is_not_reported_as_no_camera(camera):
+    with patch("bleak.BleakScanner", side_effect=OSError("adapter is off")), \
+            TestClient(create_app(auth_token="t"), headers={"Authorization": "Bearer t"}) as client:
+        assert "adapter is off" in client.post("/api/ble/remote/connect").json()["error"]
+        assert "adapter is off" in client.post("/api/wizard/scan", json={"timeout_s": 1}).json()["error"]
+
+
+def test_wake_leaves_a_connected_remote_alone(client, camera):
+    client.post("/api/ble/remote/connect")
+    assert client.post("/api/ble/wake").json()["connected"] is True
+    assert camera.is_connected
+
+
+def test_reading_the_access_of_a_camera_set_up_before(client, camera):
+    """"Camera already on your Wi-Fi": nothing on the camera changes."""
+    camera.provisioned, camera.joined, camera.polls_until_online = True, "Home", 0
+    verify = AsyncMock(return_value=("", {"model_name": "HERO13 Black"}))
+    with patch("gomaxwebcam.dashboard.app._verify_and_use", verify):
+        answer = client.post("/api/ble/auto-connect").json()
+    assert answer == {"ok": True, "ip": "192.168.1.50", "camera_name": "GoPro 1234", "model": "HERO13 Black"}
+    used = verify.call_args[0][1]
+    assert (used.password, used.certificate, used.camera_serial) == ("cam-password", camera.certificate, "1234")
+    assert camera.requests == [(0xF5, 0x6F), (0xF5, 0x6E)]
+    assert not camera.is_connected
+
+
+def test_reading_the_access_of_a_camera_without_it(client):
+    assert "has not joined" in client.post("/api/ble/auto-connect").json()["error"]

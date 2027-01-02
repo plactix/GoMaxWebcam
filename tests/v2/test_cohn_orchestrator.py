@@ -148,10 +148,6 @@ class TestCOHNOrchestratorInit:
         assert not orch.is_active
         assert orch.transport is None
 
-    def test_custom_timeouts(self):
-        orch = COHNOrchestrator(ble_scan_timeout=5.0)
-        assert orch._ble_scan_timeout == 5.0
-
 
 # ---------------------------------------------------------------------------
 # Test: Full provision_and_connect flow
@@ -170,7 +166,7 @@ class TestProvisionAndConnect:
         mock_transport = _make_mock_cohn_transport()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=MockCOHNCredentials(),
         ), patch(
@@ -191,12 +187,12 @@ class TestProvisionAndConnect:
 
     @pytest.mark.anyio
     async def test_with_ble_address(self):
-        """When ble_address is provided, it's passed to the SDK."""
+        """The chosen camera is the one that is set up."""
         orch = COHNOrchestrator()
         mock_transport = _make_mock_cohn_transport()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=MockCOHNCredentials(),
         ) as mock_provision, patch(
@@ -207,14 +203,14 @@ class TestProvisionAndConnect:
             result = await orch.provision_and_connect(
                 wifi_ssid="TestWiFi",
                 wifi_password="secret",
-                ble_address="1234",
+                camera_serial="1234",
+                ble_mac="AA:BB",
             )
 
         assert result is mock_transport
         mock_provision.assert_awaited_once()
-        # The ble_address should be passed as 'target' to the SDK
         call_kwargs = mock_provision.call_args[1]
-        assert call_kwargs.get("target") == "1234"
+        assert (call_kwargs["camera_serial"], call_kwargs["ble_mac"]) == ("1234", "AA:BB")
 
     @pytest.mark.anyio
     async def test_status_callbacks_fire(self):
@@ -225,7 +221,7 @@ class TestProvisionAndConnect:
         mock_transport = _make_mock_cohn_transport()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=MockCOHNCredentials(),
         ), patch(
@@ -255,7 +251,7 @@ class TestProvisionAndConnect:
         mock_transport = _make_mock_cohn_transport()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=MockCOHNCredentials(),
         ), patch(
@@ -290,7 +286,7 @@ class TestProvisionErrors:
         orch = COHNOrchestrator()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -308,7 +304,7 @@ class TestProvisionErrors:
         orch = COHNOrchestrator()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=MockCOHNCredentials(),
         ), patch(
@@ -330,7 +326,7 @@ class TestProvisionErrors:
         orch = COHNOrchestrator()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             side_effect=RuntimeError("boom"),
         ):
@@ -349,7 +345,7 @@ class TestProvisionErrors:
         orch = COHNOrchestrator()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -382,7 +378,7 @@ class TestCancellation:
             return MockCOHNCredentials()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             side_effect=slow_provision,
         ), patch(
             "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_cohn_connect",
@@ -400,11 +396,8 @@ class TestCancellation:
                 wifi_password="secret",
             )
 
-        # Should either be cancelled or completed (race condition is OK)
-        assert result is None or orch.status.phase in (
-            OrchestratorPhase.CANCELLED,
-            OrchestratorPhase.COMPLETE,
-        )
+        assert result is None
+        assert orch.status.phase == OrchestratorPhase.CANCELLED
 
     def test_cancel_method(self):
         """cancel() sets the flag."""
@@ -519,7 +512,7 @@ class TestCleanup:
         orch = COHNOrchestrator()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -537,7 +530,7 @@ class TestCleanup:
         orch = COHNOrchestrator()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=MockCOHNCredentials(),
         ), patch(
@@ -573,7 +566,7 @@ class TestCallbackResilience:
         mock_transport = _make_mock_cohn_transport()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=MockCOHNCredentials(),
         ), patch(

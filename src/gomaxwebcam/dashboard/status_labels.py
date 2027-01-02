@@ -151,7 +151,7 @@ def compute_status_info(
     if conn == "NO_CREDENTIALS":
         return _r(
             "Camera credentials not found",
-            "Open Wi\u2011Fi setup to connect your camera again, or use a USB cable.",
+            "Open Wi\u2011Fi and Bluetooth to connect your camera again, or use a USB cable.",
             "error",
         )
 

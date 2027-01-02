@@ -1,44 +1,22 @@
 """
-dashboard/wizard.py — FastAPI router for the BLE setup wizard.
+dashboard/wizard.py — Server side of the Wi-Fi setup wizard.
 
-Provides endpoints for the 4-step COHN provisioning wizard:
-  Step 1: POST /api/wizard/scan      — Scan/discover BLE devices
-  Step 2: POST /api/wizard/select    — Pair/connect (select camera)
-  Step 3: POST /api/wizard/provision — Provision COHN with WiFi creds
-  Step 4: POST /api/wizard/confirm   — Confirm and persist credentials
+  Step 1: POST /api/wizard/scan       Search for cameras over Bluetooth
+  Step 2: POST /api/wizard/select     Choose one
+  Step 3: POST /api/wizard/provision  Set it up, in the background
+  Step 4: POST /api/wizard/confirm    Start using it
 
-Supporting endpoints:
-  - POST /api/wizard/cancel    — Cancel an in-progress provisioning
-  - GET  /api/wizard/status    — Current wizard status (JSON snapshot)
-  - GET  /api/wizard/progress  — SSE stream of wizard progress events
+  GET /api/wizard/progress (SSE) and /api/wizard/status report step 3, and
+  POST /api/wizard/cancel stops it.
 
-The wizard delegates to COHNOrchestrator for the actual BLE/COHN work,
-publishing progress events to both the SSE progress stream and the
-system-wide EventBus.
-
-BLE scanning uses bleak directly (a dependency of open-gopro) rather
-than the hand-rolled ble/scanner.py module which is dead code.
-open-gopro owns COHN credential persistence via its cohn_db (TinyDB).
-
-Architecture:
-    Dashboard wizard UI
-      → POST /api/wizard/scan (discover cameras via bleak)
-      → POST /api/wizard/select (pick camera)
-      → POST /api/wizard/provision (WiFi creds → COHN setup)
-      → POST /api/wizard/confirm (verify credentials persisted)
-      → GET  /api/wizard/progress (SSE for live progress)
-      ← COHNOrchestrator (BLE scan → BLE connect → provision → COHN connect)
-      ← EventBus (progress events published for SSE)
-
-Thread model:
-    All endpoints run on the asyncio event loop.
-    Long-running provisioning is launched as a background task.
+The work itself is done by transport/cohn_orchestrator.py.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import Any, AsyncGenerator, Optional
 
@@ -61,11 +39,6 @@ from gomaxwebcam.dashboard.wizard_models import (
 from gomaxwebcam.events import Event, EventBus, EventType
 
 log = logging.getLogger("gomaxwebcam.dashboard.wizard")
-
-# GoPro BLE service UUID and name prefixes for scanning
-# (constants shared with open-gopro / bleak — not importing from dead ble/ module)
-_GOPRO_SERVICE_UUID = "0000fea6-0000-1000-8000-00805f9b34fb"
-_GOPRO_NAME_PREFIXES = ("GoPro ", "GP-")
 
 
 # ---------------------------------------------------------------------------
@@ -90,8 +63,6 @@ class WizardState:
         self._progress_queues: list[asyncio.Queue] = []
         self._lock = asyncio.Lock()
         self._event_bus: Optional[EventBus] = event_bus
-        # Credentials from last successful provisioning (for confirm step)
-        self._last_credentials: Any = None
 
     def set_event_bus(self, bus: EventBus) -> None:
         """Attach an EventBus for publishing wizard events system-wide."""
@@ -145,7 +116,6 @@ class WizardState:
         self.discovered_cameras = []
         self.selected_camera = None
         self._orchestrator = None
-        self._last_credentials = None
 
 
 # ---------------------------------------------------------------------------
@@ -153,18 +123,17 @@ class WizardState:
 # ---------------------------------------------------------------------------
 
 
-def _use_stored_credentials(request: Request) -> None:
-    """Give the running app the credentials the setup just saved."""
+def _use_stored_credentials(request: Request) -> Any:
+    """Let the app use the credentials the setup just saved, and return them."""
+    from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore
+
+    stored = [c for c in CohnCredentialStore().list_cameras() if c.is_valid]
+    if not stored:
+        return None
     orch = getattr(request.app.state, "orchestrator", None)
-    if orch is None or not hasattr(orch, "use_cohn_credentials"):
-        return
-    try:
-        from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore
-        stored = [c for c in CohnCredentialStore().list_cameras() if c.is_valid]
-        if stored:
-            orch.use_cohn_credentials(stored[-1])
-    except Exception:
-        log.exception("Could not use the new Wi-Fi credentials")
+    if orch is not None and hasattr(orch, "use_cohn_credentials"):
+        orch.use_cohn_credentials(stored[-1])
+    return stored[-1]
 
 
 def create_wizard_router() -> APIRouter:
@@ -183,15 +152,7 @@ def create_wizard_router() -> APIRouter:
         request: Request,
         body: BLEScanRequest,
     ) -> BLEScanResponse:
-        """Step 1: Scan for GoPro cameras via Bluetooth.
-
-        Uses bleak (open-gopro's BLE dependency) to scan for GoPro
-        cameras advertising the GoPro BLE service UUID.  The hand-rolled
-        ble/scanner.py module is dead code and NOT imported here.
-
-        Performs a synchronous scan — the response is returned after
-        the scan completes (up to timeout_s seconds).
-        """
+        """Step 1: Search for GoPro cameras. Answers when the search is over."""
         wizard: WizardState = request.app.state.wizard
         start_time = time.monotonic()
 
@@ -202,39 +163,24 @@ def create_wizard_router() -> APIRouter:
         ))
 
         try:
-            from bleak import BleakScanner
+            import bleak  # noqa: F401  (a clear error if it is missing)
 
-            scanner = BleakScanner(
-                service_uuids=[_GOPRO_SERVICE_UUID],
-            )
-            devices = await scanner.discover(timeout=body.timeout_s)
+            from gomaxwebcam.ble.scanner import BLEScanner
+            from gomaxwebcam.dashboard.app import release_bluetooth
 
+            await release_bluetooth(request.app)
+            scanner = BLEScanner()
+            found = await scanner.scan_once(timeout=body.timeout_s)
+            if scanner.last_error:
+                raise RuntimeError(scanner.last_error)
             elapsed = time.monotonic() - start_time
-            cameras: list[DiscoveredCamera] = []
-            for device in devices:
-                name = device.name or ""
-                if not any(name.startswith(p) for p in _GOPRO_NAME_PREFIXES):
-                    # Also check metadata for service UUID match
-                    meta_uuids = getattr(device, "metadata", {}).get("uuids", [])
-                    if _GOPRO_SERVICE_UUID not in meta_uuids:
-                        continue
-
-                # Extract serial suffix from name
-                serial_suffix = ""
-                if name.startswith("GoPro "):
-                    serial_suffix = name[6:].strip()
-                elif name.startswith("GP-"):
-                    serial_suffix = name[3:].strip()
-
-                rssi = getattr(device, "rssi", -100) or -100
-
-                cameras.append(DiscoveredCamera(
-                    address=str(device.address),
-                    name=name or f"GoPro ({str(device.address)[:8]}...)",
-                    rssi=rssi,
-                    serial_suffix=serial_suffix,
-                    model_hint="",
-                ))
+            cameras = [
+                DiscoveredCamera(
+                    address=camera.address, name=camera.name, rssi=camera.rssi,
+                    serial_suffix=camera.serial_suffix, model_hint="",
+                )
+                for camera in found
+            ]
 
             # Sort by signal strength (strongest first)
             cameras.sort(key=lambda c: c.rssi, reverse=True)
@@ -362,23 +308,7 @@ def create_wizard_router() -> APIRouter:
         request: Request,
         body: ProvisionRequest,
     ) -> ProvisionResponse:
-        """Step 3: Start COHN provisioning on the selected camera.
-
-        Launches provisioning as a background task. The provisioning
-        sequence is:
-          1. BLE connect to camera
-          2. Send WiFi credentials
-          3. Camera connects to WiFi
-          4. Create TLS certificate
-          5. Retrieve COHN credentials
-          6. Persist credentials via open-gopro's cohn_db
-
-        Credentials are automatically stored by open-gopro's SDK in
-        cohn_db.json. Use POST /api/wizard/confirm (Step 4) to verify.
-
-        Use GET /api/wizard/progress (SSE) for real-time progress,
-        or GET /api/wizard/status for a JSON snapshot.
-        """
+        """Step 3: Set the selected camera up, in the background."""
         wizard: WizardState = request.app.state.wizard
 
         # Check if already provisioning
@@ -463,60 +393,19 @@ def create_wizard_router() -> APIRouter:
                         cohn_username=_cohn_username,
                     ))
 
-                # Extract serial suffix from device name for SDK target.
-                # The SDK matches target against device NAMES (e.g. "GoPro 7212"),
-                # not BLE addresses. Pass the serial suffix ("7212") or None.
-                import re as _re
-                _serial = None
-                if camera_name:
-                    _m = _re.search(r"(\d{4})$", camera_name.strip())
-                    if _m:
-                        _serial = _m.group(1)
-                if not _serial:
-                    # Fallback: pass None to scan for any GoPro
-                    log.info("No serial extracted from name '%s', scanning for any GoPro", camera_name)
-
+                match = re.search(r"(\d{4})$", camera_name.strip()) if camera_name else None
+                serial = match.group(1) if match else ""
                 transport = await orchestrator.provision_and_connect(
                     wifi_ssid=body.wifi_ssid,
                     wifi_password=body.wifi_password,
-                    ble_address=_serial,
-                    ble_mac=camera_address,  # Actual MAC for Windows scan fallback
+                    camera_serial=serial,
+                    ble_mac=camera_address,
                     on_status=_on_status,
                 )
 
                 if transport is not None:
-                    log.info("COHN provisioning complete via wizard")
-
-                    # Read back credentials from open-gopro's cohn_db
-                    # to populate wizard status with username
-                    try:
-                        from gomaxwebcam.provisioning import BLEProvisioningService
-                        svc = BLEProvisioningService(
-                            cohn_db_path=orchestrator._get_cohn_db_path(),
-                        )
-                        serial = wizard.selected_camera.serial_suffix if wizard.selected_camera else ""
-                        stored = svc.get_stored_credentials(serial)
-                        if stored and stored.provisioned:
-                            wizard._last_credentials = stored
-                            _cohn_username = stored.username
-                            wizard._notify_progress(WizardStatus(
-                                phase=WizardPhase.COMPLETE,
-                                progress_pct=100,
-                                message=f"COHN provisioned! Camera at {stored.ip_address}",
-                                camera_name=camera_name or wizard.status.camera_name,
-                                camera_address=camera_address,
-                                wifi_ssid=body.wifi_ssid,
-                                camera_ip=stored.ip_address,
-                                cohn_provisioned=True,
-                                cohn_username=stored.username,
-                            ))
-                            log.info(
-                                "Credentials confirmed in cohn_db: ip=%s, user=%s",
-                                stored.ip_address, stored.username,
-                            )
-                    except Exception as e:
-                        log.debug("Could not read back cohn_db: %s", e)
-                        # Not fatal — orchestrator already reported COMPLETE
+                    # That was only the check. The app connects by itself from here on
+                    await transport.disconnect()
                 else:
                     log.warning("COHN provisioning did not produce a transport")
 
@@ -604,16 +493,7 @@ def create_wizard_router() -> APIRouter:
     async def wizard_confirm(
         request: Request,
     ) -> ConfirmResponse:
-        """Step 4: Confirm COHN credentials are persisted.
-
-        Verifies that open-gopro's cohn_db has stored the credentials
-        from the provisioning step. Returns the final camera connection
-        details for the dashboard to display.
-
-        Should be called after provisioning completes (phase == COMPLETE).
-        This is the final wizard step — after confirmation, the COHN
-        transport can be used for camera streaming.
-        """
+        """Step 4: Start using the camera that was just set up."""
         wizard: WizardState = request.app.state.wizard
 
         # Check if provisioning actually completed
@@ -627,116 +507,18 @@ def create_wizard_router() -> APIRouter:
                 message="Run provisioning first (Step 3).",
             )
 
-        # The app can use them right away
-        _use_stored_credentials(request)
-
-        # Try cached credentials first
-        if wizard._last_credentials and wizard._last_credentials.provisioned:
-            creds = wizard._last_credentials
-            log.info("Credentials confirmed (cached): ip=%s, user=%s", creds.ip_address, creds.username)
+        creds = _use_stored_credentials(request)
+        if creds is None:
             return ConfirmResponse(
-                confirmed=True,
-                camera_ip=creds.ip_address,
-                cohn_username=creds.username,
-                camera_serial=creds.camera_serial,
-                message=f"COHN credentials confirmed for camera at {creds.ip_address}",
+                confirmed=False,
+                error="The setup could not be saved on this PC. Try again.",
             )
-
-        # Fall back to reading from the credential cache (CohnCredentialStore)
-        # which persists credentials after BLE provisioning for restart survival.
-        serial = ""
-        if wizard.selected_camera:
-            serial = wizard.selected_camera.serial_suffix
-
-        # Determine cohn_db path
-        db_path = None
-        if wizard._orchestrator and hasattr(wizard._orchestrator, "_get_cohn_db_path"):
-            db_path = wizard._orchestrator._get_cohn_db_path()
-
-        # Try CohnCredentialStore (local cache) first
-        try:
-            from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore
-
-            store = CohnCredentialStore(db_path=db_path) if db_path else CohnCredentialStore()
-            cached = store.load_credentials(serial) if serial else None
-            if cached and cached.is_valid:
-                log.info("Credentials confirmed (CohnCredentialStore): ip=%s, user=%s", cached.ip_address, cached.username)  # noqa: E501
-
-                wizard._notify_progress(WizardStatus(
-                    phase=WizardPhase.COMPLETE,
-                    progress_pct=100,
-                    message=f"COHN credentials confirmed for camera at {cached.ip_address}",
-                    camera_name=wizard.status.camera_name,
-                    camera_address=wizard.status.camera_address,
-                    wifi_ssid=wizard.status.wifi_ssid,
-                    camera_ip=cached.ip_address,
-                    cohn_provisioned=True,
-                    cohn_username=cached.username,
-                ))
-
-                return ConfirmResponse(
-                    confirmed=True,
-                    camera_ip=cached.ip_address,
-                    cohn_username=cached.username,
-                    camera_serial=cached.camera_serial,
-                    message=f"COHN credentials confirmed for camera at {cached.ip_address}",
-                )
-        except Exception as e:
-            log.debug("CohnCredentialStore lookup failed: %s", e)
-
-        # Fall back to reading from open-gopro's cohn_db via provisioning service
-        try:
-            from gomaxwebcam.provisioning import BLEProvisioningService
-
-            if db_path:
-                svc = BLEProvisioningService(cohn_db_path=db_path)
-            else:
-                svc = BLEProvisioningService()
-
-            stored = svc.get_stored_credentials(serial)
-            if stored and stored.provisioned:
-                wizard._last_credentials = stored
-                log.info("Credentials confirmed (cohn_db): ip=%s, user=%s", stored.ip_address, stored.username)
-
-                # Update wizard status with username
-                wizard._notify_progress(WizardStatus(
-                    phase=WizardPhase.COMPLETE,
-                    progress_pct=100,
-                    message=f"COHN credentials confirmed for camera at {stored.ip_address}",
-                    camera_name=wizard.status.camera_name,
-                    camera_address=wizard.status.camera_address,
-                    wifi_ssid=wizard.status.wifi_ssid,
-                    camera_ip=stored.ip_address,
-                    cohn_provisioned=True,
-                    cohn_username=stored.username,
-                ))
-
-                return ConfirmResponse(
-                    confirmed=True,
-                    camera_ip=stored.ip_address,
-                    cohn_username=stored.username,
-                    camera_serial=stored.camera_serial,
-                    message=f"COHN credentials confirmed for camera at {stored.ip_address}",
-                )
-
-        except Exception as e:
-            log.warning("Failed to verify credentials in cohn_db: %s", e)
-
-        # Credentials not found in cohn_db, but provisioning reported success
-        # Return what we have from the wizard status
-        if wizard.status.camera_ip:
-            return ConfirmResponse(
-                confirmed=True,
-                camera_ip=wizard.status.camera_ip,
-                cohn_username=wizard.status.cohn_username,
-                message=f"Provisioning complete (camera at {wizard.status.camera_ip}). "
-                        "Credentials managed by open-gopro.",
-            )
-
         return ConfirmResponse(
-            confirmed=False,
-            error="Credentials not found in open-gopro cohn_db",
-            message="Provisioning may have failed to persist credentials. Try reprovisioning.",
+            confirmed=True,
+            camera_ip=creds.ip_address,
+            cohn_username=creds.username,
+            camera_serial=creds.camera_serial,
+            message="The camera is ready for use over Wi\u2011Fi",
         )
 
     # -- Status snapshot endpoint --

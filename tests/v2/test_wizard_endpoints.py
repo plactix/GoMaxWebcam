@@ -90,18 +90,26 @@ async def client(app):
 # ---------------------------------------------------------------------------
 
 
-def _mock_ble_device(address="AA:BB:CC:DD:EE:FF", name="GoPro 1234", rssi=-50):
-    """Create a mock bleak BLEDevice for scan testing.
+def _mock_ble_device(address="AA:BB:CC:DD:EE:FF", name="GoPro 1234", rssi=-50, gopro=True):
+    """A device as bleak reports it: (device, advertisement)."""
+    uuids = ["0000fea6-0000-1000-8000-00805f9b34fb"] if gopro else []
+    return (
+        MagicMock(address=address, rssi=rssi, **{"name": name}),
+        MagicMock(local_name=name, rssi=rssi, service_uuids=uuids, manufacturer_data={}),
+    )
 
-    The scan endpoint now uses bleak.BleakScanner directly, not the
-    dead ble/scanner.py module. Mock bleak device objects.
-    """
-    mock = MagicMock()
-    mock.address = address
-    mock.name = name
-    mock.rssi = rssi
-    mock.metadata = {"uuids": ["0000fea6-0000-1000-8000-00805f9b34fb"]}
-    return mock
+
+def _bluetooth(devices=(), error=None):
+    """Replace bleak's scanner by one that sees these devices, or fails."""
+    def scanner(detection_callback, **kwargs):
+        async def start():
+            if error:
+                raise error
+            for device, advertisement in devices:
+                device.name = advertisement.local_name
+                detection_callback(device, advertisement)
+        return MagicMock(start=start, stop=AsyncMock())
+    return patch("bleak.BleakScanner", scanner)
 
 
 # ---------------------------------------------------------------------------
@@ -165,16 +173,10 @@ class TestWizardScan:
             _mock_ble_device("AA:BB:CC:DD:EE:02", "GoPro 5678", -60),
         ]
 
-        mock_scanner = MagicMock()
-        mock_scanner.discover = AsyncMock(return_value=mock_devices)
-
-        with patch(
-            "bleak.BleakScanner",
-            return_value=mock_scanner,
-        ):
+        with _bluetooth(mock_devices):
             resp = await client.post(
                 f"/api/wizard/scan?token={auth_token}",
-                json={"timeout_s": 5.0},
+                json={"timeout_s": 1.0},
             )
 
         assert resp.status_code == 200
@@ -190,16 +192,12 @@ class TestWizardScan:
     @pytest.mark.asyncio
     async def test_scan_empty_result(self, client, auth_token):
         """Scan with no cameras found should return empty list."""
-        mock_scanner = MagicMock()
-        mock_scanner.discover = AsyncMock(return_value=[])
+        mock_devices = []
 
-        with patch(
-            "bleak.BleakScanner",
-            return_value=mock_scanner,
-        ):
+        with _bluetooth(mock_devices):
             resp = await client.post(
                 f"/api/wizard/scan?token={auth_token}",
-                json={"timeout_s": 3.0},
+                json={"timeout_s": 1.0},
             )
 
         assert resp.status_code == 200
@@ -212,23 +210,14 @@ class TestWizardScan:
         """Scan should filter out non-GoPro BLE devices."""
         mock_devices = [
             _mock_ble_device("AA:BB:CC:DD:EE:01", "GoPro 1234", -45),
-            _mock_ble_device("AA:BB:CC:DD:EE:02", "Random Speaker", -30),
+            _mock_ble_device("AA:BB:CC:DD:EE:02", "Random Speaker", -30, gopro=False),
             _mock_ble_device("AA:BB:CC:DD:EE:03", "GP-5678", -55),
         ]
-        # Non-GoPro device has no matching service UUID
-        mock_devices[1].metadata = {"uuids": []}
-        mock_devices[1].name = "Random Speaker"
 
-        mock_scanner = MagicMock()
-        mock_scanner.discover = AsyncMock(return_value=mock_devices)
-
-        with patch(
-            "bleak.BleakScanner",
-            return_value=mock_scanner,
-        ):
+        with _bluetooth(mock_devices):
             resp = await client.post(
                 f"/api/wizard/scan?token={auth_token}",
-                json={"timeout_s": 5.0},
+                json={"timeout_s": 1.0},
             )
 
         assert resp.status_code == 200
@@ -253,7 +242,7 @@ class TestWizardScan:
         with patch("builtins.__import__", side_effect=_mock_import):
             resp = await client.post(
                 f"/api/wizard/scan?token={auth_token}",
-                json={"timeout_s": 3.0},
+                json={"timeout_s": 1.0},
             )
 
         assert resp.status_code == 200
@@ -264,18 +253,12 @@ class TestWizardScan:
     @pytest.mark.asyncio
     async def test_scan_exception_returns_error(self, client, auth_token):
         """Scan should handle scanner exceptions gracefully."""
-        mock_scanner = MagicMock()
-        mock_scanner.discover = AsyncMock(
-            side_effect=RuntimeError("BLE adapter not found"),
-        )
+        error = RuntimeError("BLE adapter not found")
 
-        with patch(
-            "bleak.BleakScanner",
-            return_value=mock_scanner,
-        ):
+        with _bluetooth(error=error):
             resp = await client.post(
                 f"/api/wizard/scan?token={auth_token}",
-                json={"timeout_s": 3.0},
+                json={"timeout_s": 1.0},
             )
 
         assert resp.status_code == 200
@@ -290,16 +273,10 @@ class TestWizardScan:
             _mock_ble_device("AA:BB:CC:DD:EE:01", "GoPro 1234", -45),
         ]
 
-        mock_scanner = MagicMock()
-        mock_scanner.discover = AsyncMock(return_value=mock_devices)
-
-        with patch(
-            "bleak.BleakScanner",
-            return_value=mock_scanner,
-        ):
+        with _bluetooth(mock_devices):
             resp = await client.post(
                 f"/api/wizard/scan?token={auth_token}",
-                json={"timeout_s": 5.0},
+                json={"timeout_s": 1.0},
             )
 
         assert resp.status_code == 200
@@ -314,16 +291,10 @@ class TestWizardScan:
             _mock_ble_device("AA:BB:CC:DD:EE:02", "GP-5678", -50),
         ]
 
-        mock_scanner = MagicMock()
-        mock_scanner.discover = AsyncMock(return_value=mock_devices)
-
-        with patch(
-            "bleak.BleakScanner",
-            return_value=mock_scanner,
-        ):
+        with _bluetooth(mock_devices):
             resp = await client.post(
                 f"/api/wizard/scan?token={auth_token}",
-                json={"timeout_s": 5.0},
+                json={"timeout_s": 1.0},
             )
 
         data = resp.json()
@@ -350,13 +321,9 @@ class TestWizardScan:
     @pytest.mark.asyncio
     async def test_scan_default_timeout(self, client, auth_token):
         """Scan with default timeout should work."""
-        mock_scanner = MagicMock()
-        mock_scanner.discover = AsyncMock(return_value=[])
+        mock_devices = [_mock_ble_device()]
 
-        with patch(
-            "bleak.BleakScanner",
-            return_value=mock_scanner,
-        ):
+        with _bluetooth(mock_devices):
             resp = await client.post(
                 f"/api/wizard/scan?token={auth_token}",
                 json={},
@@ -367,19 +334,15 @@ class TestWizardScan:
     @pytest.mark.asyncio
     async def test_scan_publishes_to_event_bus(self, client, auth_token, wizard_state):
         """Scan should publish progress to the EventBus."""
-        mock_scanner = MagicMock()
-        mock_scanner.discover = AsyncMock(return_value=[])
+        mock_devices = []
 
         event_bus: EventBus = wizard_state._event_bus
         initial_count = event_bus.event_count if event_bus else 0
 
-        with patch(
-            "bleak.BleakScanner",
-            return_value=mock_scanner,
-        ):
+        with _bluetooth(mock_devices):
             await client.post(
                 f"/api/wizard/scan?token={auth_token}",
-                json={"timeout_s": 3.0},
+                json={"timeout_s": 1.0},
             )
 
         # EventBus should have received at least scanning + scan_complete events
@@ -978,89 +941,31 @@ class TestWizardConfirm:
         assert "not completed" in data["error"].lower() or "idle" in data["error"].lower()
 
     @pytest.mark.asyncio
-    async def test_confirm_with_cached_credentials(self, client, auth_token, wizard_state):
-        """Confirm should return cached credentials when available."""
-        # Simulate completed provisioning
-        wizard_state.status = WizardStatus(
-            phase=WizardPhase.COMPLETE,
-            progress_pct=100,
-            cohn_provisioned=True,
-            camera_ip="192.168.1.100",
-        )
+    async def test_confirm_uses_the_camera_that_was_just_set_up(
+        self, client, app, auth_token, wizard_state, tmp_path,
+    ):
+        from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore, StoredCOHNCredentials
 
-        # Inject cached credentials
-        mock_creds = MagicMock()
-        mock_creds.provisioned = True
-        mock_creds.ip_address = "192.168.1.100"
-        mock_creds.username = "gopro"
-        mock_creds.camera_serial = "1234"
-        wizard_state._last_credentials = mock_creds
+        store = CohnCredentialStore(tmp_path / "db.json")
+        for serial in ("1111", "2222"):
+            store.store_credentials(StoredCOHNCredentials("192.168.1.9", "gopro", "pw", "PEM", serial))
+        wizard_state.status = WizardStatus(phase=WizardPhase.COMPLETE, progress_pct=100)
+        app.state.orchestrator = MagicMock()
 
-        resp = await client.post(f"/api/wizard/confirm?token={auth_token}")
+        with patch("gomaxwebcam.transport.cohn_persistence.get_default_db_path", return_value=store.db_path):
+            data = (await client.post(f"/api/wizard/confirm?token={auth_token}")).json()
 
-        assert resp.status_code == 200
-        data = resp.json()
         assert data["confirmed"] is True
-        assert data["camera_ip"] == "192.168.1.100"
-        assert data["cohn_username"] == "gopro"
-        assert data["camera_serial"] == "1234"
+        assert (data["camera_serial"], data["camera_ip"], data["cohn_username"]) == ("2222", "192.168.1.9", "gopro")
+        used = app.state.orchestrator.use_cohn_credentials.call_args[0][0]
+        assert used.camera_serial == "2222"
 
     @pytest.mark.asyncio
-    async def test_confirm_reads_cohn_db(self, client, auth_token, wizard_state):
-        """Confirm should fall back to reading from open-gopro's cohn_db."""
-        wizard_state.status = WizardStatus(
-            phase=WizardPhase.COMPLETE,
-            progress_pct=100,
-            cohn_provisioned=True,
-        )
-        wizard_state.selected_camera = DiscoveredCamera(
-            address="AA:BB:CC:DD:EE:01",
-            name="GoPro 1234",
-            serial_suffix="1234",
-        )
-        wizard_state._last_credentials = None  # No cached creds
-
-        mock_stored = MagicMock()
-        mock_stored.provisioned = True
-        mock_stored.ip_address = "192.168.1.200"
-        mock_stored.username = "gopro_user"
-        mock_stored.camera_serial = "1234"
-
-        with patch(
-            "gomaxwebcam.provisioning.BLEProvisioningService"
-        ) as MockSvc:
-            MockSvc.return_value.get_stored_credentials.return_value = mock_stored
-
-            resp = await client.post(f"/api/wizard/confirm?token={auth_token}")
-
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["confirmed"] is True
-        assert data["camera_ip"] == "192.168.1.200"
-        assert data["cohn_username"] == "gopro_user"
-
-    @pytest.mark.asyncio
-    async def test_confirm_falls_back_to_status(self, client, auth_token, wizard_state):
-        """Confirm should fall back to wizard status if cohn_db read fails."""
-        wizard_state.status = WizardStatus(
-            phase=WizardPhase.COMPLETE,
-            progress_pct=100,
-            cohn_provisioned=True,
-            camera_ip="10.0.0.5",
-            cohn_username="admin",
-        )
-        wizard_state._last_credentials = None
-
-        with patch(
-            "gomaxwebcam.provisioning.BLEProvisioningService",
-            side_effect=Exception("TinyDB not available"),
-        ):
-            resp = await client.post(f"/api/wizard/confirm?token={auth_token}")
-
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["confirmed"] is True
-        assert data["camera_ip"] == "10.0.0.5"
+    async def test_confirm_without_saved_credentials(self, client, auth_token, wizard_state, tmp_path):
+        wizard_state.status = WizardStatus(phase=WizardPhase.COMPLETE, progress_pct=100, camera_ip="10.0.0.5")
+        with patch("gomaxwebcam.transport.cohn_persistence.get_default_db_path", return_value=tmp_path / "none"):
+            data = (await client.post(f"/api/wizard/confirm?token={auth_token}")).json()
+        assert data["confirmed"] is False and "could not be saved" in data["error"]
 
     @pytest.mark.asyncio
     async def test_confirm_auth_required(self, client):

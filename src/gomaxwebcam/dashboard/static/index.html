@@ -659,7 +659,7 @@ kbd.wide { padding: 2px 14px; }
     </a>
     <a href="#" :class="{ active: page === 'setup' }" @click.prevent="page = 'setup'">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 16.1A5 5 0 015.9 20M2 12.05A9 9 0 019.95 20M2 8V6a2 2 0 012-2h16a2 2 0 012 2v12a2 2 0 01-2 2h-6"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg>
-      <span>Wi&#8209;Fi setup</span>
+      <span>Wi&#8209;Fi and Bluetooth</span>
     </a>
     <a href="#" :class="{ active: page === 'settings' }" @click.prevent="page = 'settings'">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -1120,20 +1120,20 @@ kbd.wide { padding: 2px 14px; }
   <!-- ══════════════ CONNECT PAGE (camera setup) ══════════════ -->
   <div class="page" :class="{ active: page === 'setup' }">
     <div class="page-header">
-      <h2>Wi&#8209;Fi setup</h2>
+      <h2>Wi&#8209;Fi and Bluetooth</h2>
     </div>
 
     <p style="font-size:0.9rem;color:var(--gp-muted);margin:0 0 18px;max-width:640px;">
-      With a <strong>USB cable</strong> you need nothing on this page. Wireless use over your home
-      Wi&#8209;Fi is <strong>experimental</strong>: it needs a HERO12 or HERO13, Bluetooth on this PC and a
-      one-time setup, and it has not been tested with a real camera yet.
+      With a <strong>USB cable</strong> you need nothing on this page. Without one, the picture comes over your home
+      Wi&#8209;Fi (HERO12 and HERO13), and Bluetooth sets that up and works as a remote. Both are
+      <strong>experimental</strong>: they have not been tested with a real camera yet.
     </p>
 
     <div class="card" x-show="!wireless.available">
       <div class="card-title">One more package needed</div>
       <p x-show="!wireless.command">This Windows build does not include wireless use. Install GoMaxWebcam with Python instead; the project page on GitHub says how.</p>
       <div x-show="wireless.command">
-      <p>Wireless use needs the open-gopro package, which supports Python 3.12 and 3.13. Quit GoMaxWebcam, run this command, then start it again:</p>
+      <p>The Bluetooth package is missing. Quit GoMaxWebcam, run this command, then start it again:</p>
       <pre class="report-text" x-text="wireless.command"></pre>
       <button class="btn" style="margin-top:12px;" @click="copyText(wireless.command, 'Command copied')">Copy command</button>
       </div>
@@ -1165,6 +1165,38 @@ kbd.wide { padding: 2px 14px; }
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
         Open Setup Wizard
       </button>
+    </div>
+
+    <!-- Bluetooth remote -->
+    <div class="card" id="bluetooth-remote">
+      <div class="card-title">Bluetooth remote</div>
+      <p style="font-size:0.85rem;color:var(--gp-muted);margin:0 0 12px;">
+        Control the camera without a cable or Wi&#8209;Fi. Connecting also wakes a sleeping camera. Bluetooth is too
+        slow for the picture, and the camera cannot record while it is a webcam.
+      </p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button class="btn primary" x-show="!remote.connected" :disabled="remote.busy" @click="remoteCall('connect')"
+          x-text="remote.busy ? 'Connecting…' : 'Connect remote'"></button>
+        <template x-if="remote.connected">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <strong x-text="remote.camera_name || 'GoPro'"></strong>
+            <span style="color:var(--gp-muted);" x-show="remote.battery != null" x-text="remote.battery + '% battery'"></span>
+            <span style="color:var(--gp-red);" x-show="remote.recording">Recording</span>
+          </div>
+        </template>
+      </div>
+      <div x-show="remote.connected" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+        <button class="btn" :disabled="remote.busy" @click="remoteCommand(remote.recording ? 'stop' : 'record')"
+          x-text="remote.recording ? 'Stop' : (remote.mode === 'photo' ? 'Take photo' : 'Record')"></button>
+        <button class="btn" :disabled="remote.busy || !remote.recording" @click="remoteCommand('highlight')">Mark highlight</button>
+        <template x-for="m in [['video', 'Video'], ['photo', 'Photo'], ['timelapse', 'Time lapse']]" :key="m[0]">
+          <button class="btn" :class="{ primary: remote.mode === m[0] }" :disabled="remote.busy || remote.recording"
+            :aria-pressed="remote.mode === m[0]" @click="remoteCommand(m[0])" x-text="m[1]"></button>
+        </template>
+        <button class="btn" :disabled="remote.busy" @click="remoteCommand('sleep')">Sleep</button>
+        <button class="btn" :disabled="remote.busy" @click="remoteCall('disconnect')">Disconnect</button>
+      </div>
+      <div x-show="remote.error" role="alert" class="wizard-error" style="margin-top:12px;" x-text="remote.error"></div>
     </div>
 
     <!-- Advanced: manual credentials (collapsed by default) -->
@@ -1769,6 +1801,8 @@ function dashboard() {
     supported: { resolutions: [], fovs: [] },
     driver: { can_install: false, busy: false },
     wireless: { available: true, command: '' },
+    remote: { connected: false, busy: false, error: '', camera_name: '', battery: null, recording: false, mode: '' },
+    _remoteTimer: null,
     update: { busy: false, text: '', url: '' },
     diagnostics: { frame_drops: 0, health: 'unknown', avg_decode_ms: 0, avg_jitter_ms: 0, drop_rate: 0 },
     settings: { debug_logging: false, auto_start: false },
@@ -2233,6 +2267,32 @@ function dashboard() {
       var names = { 1000: 'Video', 1001: 'Photo', 1002: 'Timelapse' };
       return names[id] || { PRESET_GROUP_ID_VIDEO: 'Video', PRESET_GROUP_ID_PHOTO: 'Photo', PRESET_GROUP_ID_TIMELAPSE: 'Timelapse' }[id] || 'Other';
     },
+    // ── Bluetooth remote ──
+    remoteCall(path, body) {
+      var self = this;
+      self.remote.busy = true; self.remote.error = '';
+      return apiPost('/api/ble/remote/' + path, body || {}).then(function (res) { return res.json(); }).then(function (d) {
+        self._remoteState(d);
+        if (d.ok && d.connected) return self.remoteRefresh();
+      }).catch(function () { self.remote.error = 'GoMaxWebcam did not answer.'; })
+        .finally(function () { self.remote.busy = false; });
+    },
+    remoteCommand(name) { return this.remoteCall('command', { command: name }); },
+    remoteRefresh() {
+      var self = this;
+      return apiGet('/api/ble/remote').then(function (d) { self._remoteState(d); }).catch(function () {});
+    },
+    _remoteState(d) {
+      var self = this;
+      self.remote.connected = !!d.connected;
+      if (d.error) self.remote.error = d.error;
+      if (d.camera_name) self.remote.camera_name = d.camera_name;
+      ['battery', 'recording', 'mode'].forEach(function (k) { if (k in d) self.remote[k] = d[k]; });
+      clearInterval(self._remoteTimer);
+      if (self.remote.connected) {
+        self._remoteTimer = setInterval(function () { if (!self.remote.busy) self.remoteRefresh(); }, 5000);
+      } else { self.remote.recording = false; self.remote.battery = null; self.remote.mode = ''; }
+    },
     // Friendly name + one-line description for a connection method (transport)
     transportLabel(t) {
       var key = String(t).toLowerCase().replace(' ', '_');
@@ -2295,6 +2355,7 @@ function dashboard() {
       }).catch(function() { self._toast('Failed to set credentials', 'error'); });
     },
     bleAutoConnect() {
+      this._remoteState({ connected: false });
       var self = this;
       self.bleConnecting = true;
       self.bleStatus = 'Scanning for GoPro via Bluetooth...';
@@ -2537,6 +2598,7 @@ function dashboard() {
 
     // ── Wizard ──
     wizardOpen() {
+      this._remoteState({ connected: false });
       this.wizard.show = true; this.wizard.step = 1; this.wizard.error = '';
       this.wizard.phase = 'idle'; this.wizard.scan_done = false; this.wizard.cameras = [];
       this.wizard.selected = null; this.wizard.provisioning = false;

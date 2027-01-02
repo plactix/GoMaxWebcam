@@ -93,7 +93,7 @@ class TestGATTClientConnection:
     def test_initial_state(self, gatt_client):
         assert gatt_client.address == "AA:BB:CC:DD:EE:FF"
         assert not gatt_client.is_connected
-        assert gatt_client.mtu == 256
+        assert gatt_client.mtu == 20        # GoPro allows no more
 
     @pytest.mark.anyio
     async def test_connect_success(self, gatt_client):
@@ -220,6 +220,7 @@ class TestFragmentation:
     def test_max_short_header(self, gatt_client):
         """31 bytes is the max for short header (5-bit length)."""
         data = bytes(range(31))
+        gatt_client._mtu = 64
         chunks = gatt_client._fragment(data)
         assert len(chunks) == 1
         assert chunks[0][0] == 31

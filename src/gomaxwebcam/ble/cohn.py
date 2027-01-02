@@ -1,42 +1,51 @@
 """
-ble/cohn.py — COHN (Camera On Home Network) provisioning via BLE.
+ble/cohn.py — Puts a GoPro on the home Wi-Fi network, over Bluetooth.
 
-COHN allows the GoPro to connect to a home WiFi network in station mode,
-enabling HTTP API access over the local network without USB or WiFi AP.
+GoPro calls this COHN (Camera On the Home Network). Done once per camera:
 
-The provisioning flow:
-  1. Connect to camera via BLE (scanner.py + gatt_client.py)
-  2. Send WiFi SSID and password via Network Management GATT characteristic
-  3. Camera connects to the WiFi network
-  4. Exchange/create TLS certificate for secure HTTPS communication
-  5. Camera reports its IP address on the home network
-  6. Store COHN credentials (IP, username, password, cert) in keyring
+  1. Finish pairing, so that the camera leaves its pairing screen
+  2. Let the camera search for networks and join the chosen one
+  3. Create the camera's certificate and password, unless it has them already
+  4. Read its address, user name, password and certificate
 
-The COHNProvisioner orchestrates this flow using the GoProBLEClient for
-the actual BLE I/O.
+From then on the camera is reached over Wi-Fi with HTTPS (transport/cohn.py).
 
-Protobuf encoding follows the open-gopro BLE protocol specification.
-We use minimal hand-rolled protobuf encoding to avoid a protoc dependency.
+Messages are [feature ID, action ID, protobuf fields], as described in the
+Open GoPro Bluetooth specification. Only a few fields are needed, so they are
+encoded here instead of pulling in a protobuf library. tests/v2 checks them
+against GoPro's own message definitions.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from enum import Enum, auto
-from typing import Any
 
-from gomaxwebcam.ble.gatt_client import GoProBLEClient
+from gomaxwebcam.ble.gatt_client import BluetoothError, GoProBLEClient
 from gomaxwebcam.ble.uuids import (
-    COHN_CLEAR_CERT,
     COHN_CREATE_CERT,
     COHN_GET_CERT,
     COHN_GET_STATUS,
+    COHN_SET_SETTING,
+    COMMAND_REQUEST_UUID,
+    COMMAND_RESPONSE_UUID,
     FEATURE_ID_COMMAND,
     FEATURE_ID_NETWORK_MGMT,
     FEATURE_ID_QUERY,
+    FEATURE_ID_WIRELESS_MGMT,
+    NETWORK_MGMT_REQUEST_UUID,
+    NETWORK_MGMT_RESPONSE_UUID,
+    PAIRING_FINISH,
+    QUERY_REQUEST_UUID,
+    QUERY_RESPONSE_UUID,
+    RESPONSE_BIT,
+    WIFI_CONNECT,
     WIFI_CONNECT_NEW,
+    WIFI_NOTIF_PROVIS,
+    WIFI_NOTIF_SCAN,
     WIFI_SCAN_RESULTS,
     WIFI_SCAN_START,
 )
@@ -44,668 +53,352 @@ from gomaxwebcam.privacy import remember_secret
 
 log = logging.getLogger("gomaxwebcam.ble.cohn")
 
+RESULT_SUCCESS = 1          # EnumResultGeneric
+SCAN_SUCCESS = 5            # EnumScanning
+SCAN_ENDED = (3, 4)         # Aborted or cancelled
+JOIN_SUCCESS = (5, 6)       # EnumProvisioning: new or known network
+JOIN_ERRORS = {
+    3: "The camera stopped connecting. Try again.",
+    4: "Connecting was cancelled on the camera.",
+    7: "The camera could not connect to that Wi-Fi network. Move it closer to the router and try again.",
+    8: "The Wi-Fi password is not right.",
+    9: "That Wi-Fi network wants you to accept terms on a web page, which a camera cannot do.",
+    10: "That Wi-Fi network has no internet access, and this camera insists on it.",
+    11: "The camera does not support the security type of that Wi-Fi network.",
+}
+FLAG_CONFIGURED = 2         # EnumScanEntryFlags
+FLAG_UNSUPPORTED = 16
+PROVISIONED = 1             # EnumCOHNStatus
+NETWORK_CONNECTED = 27      # EnumCOHNNetworkState
 
-class COHNState(Enum):
-    """State of the COHN provisioning process."""
-    IDLE = auto()
-    SCANNING_WIFI = auto()
-    CONNECTING_WIFI = auto()
-    CREATING_CERT = auto()
-    PROVISIONED = auto()
-    ERROR = auto()
+ENTRIES_PER_REQUEST = 20
 
 
 @dataclass
 class COHNCredentials:
-    """Credentials for accessing a COHN-provisioned GoPro camera.
+    """What is needed to reach a camera over the home network."""
 
-    These are the result of a successful COHN provisioning flow and
-    are stored securely in the system keyring.
-
-    Attributes:
-        camera_serial: Camera serial number / BLE name suffix.
-        ip_address: Camera's IP on the home WiFi network.
-        username: COHN HTTP basic auth username (typically "gopro").
-        password: COHN HTTP basic auth password (camera-generated).
-        certificate: PEM-encoded TLS certificate for HTTPS verification.
-        ssid: WiFi network the camera is connected to.
-        provisioned: Whether provisioning completed successfully.
-    """
-    camera_serial: str = ""
     ip_address: str = ""
-    username: str = "gopro"
+    username: str = ""
     password: str = ""
-    certificate: str = ""
+    certificate: str = ""       # PEM
+    camera_serial: str = ""     # Last four digits, as in the camera's name
     ssid: str = ""
     provisioned: bool = False
+
+    @property
+    def is_complete(self) -> bool:
+        return bool(self.ip_address and self.username and self.password and self.certificate)
 
 
 @dataclass
 class WiFiNetwork:
-    """A WiFi network found during camera's WiFi scan."""
+    """A network the camera can see."""
+
     ssid: str = ""
-    signal_strength: int = 0  # dBm
-    security: str = ""  # "WPA2", "WPA3", "OPEN", etc.
+    bars: int = 0
     frequency_mhz: int = 0
+    flags: int = 0
+
+    @property
+    def known_to_camera(self) -> bool:
+        return bool(self.flags & FLAG_CONFIGURED)
+
+    @property
+    def supported(self) -> bool:
+        return not self.flags & FLAG_UNSUPPORTED
+
+
+# ---------------------------------------------------------------------------
+# Protobuf: whole numbers (wire type 0) and text (wire type 2)
+# ---------------------------------------------------------------------------
+
+
+def encode_varint(value: int) -> bytes:
+    out = bytearray()
+    while value > 0x7F:
+        out.append(value & 0x7F | 0x80)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
+
+
+def number(field: int, value: int) -> bytes:
+    return encode_varint(field << 3) + encode_varint(value)
+
+
+def text(field: int, value: str) -> bytes:
+    data = value.encode("utf-8")
+    return encode_varint(field << 3 | 2) + encode_varint(len(data)) + data
+
+
+def _varint(data: bytes, at: int) -> tuple[int, int]:
+    value = shift = 0
+    while True:
+        if at >= len(data):
+            raise ValueError("message ends inside a number")
+        byte = data[at]
+        value |= (byte & 0x7F) << shift
+        at += 1
+        if not byte & 0x80:
+            return value, at
+        shift += 7
+
+
+def fields(data: bytes) -> Iterator[tuple[int, int | bytes]]:
+    """Yield (field number, value) for every field. Raises ValueError if cut short."""
+    at = 0
+    while at < len(data):
+        tag, at = _varint(data, at)
+        kind = tag & 7
+        if kind == 0:
+            value, at = _varint(data, at)
+            yield tag >> 3, value
+            continue
+        if kind == 2:
+            size, at = _varint(data, at)
+        elif kind in (1, 5):
+            size = 8 if kind == 1 else 4
+        else:
+            raise ValueError(f"unknown wire type {kind}")
+        if at + size > len(data):
+            raise ValueError("message ends inside a field")
+        yield tag >> 3, data[at:at + size]
+        at += size
+
+
+def _message(body: bytes) -> dict[int, int | bytes]:
+    try:
+        return dict(fields(body))
+    except ValueError as e:
+        raise BluetoothError("The camera sent an answer that could not be read.") from e
+
+
+def _int(value: int | bytes | None) -> int:
+    return value if isinstance(value, int) else 0
+
+
+def _str(value: int | bytes | None) -> str:
+    return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else ""
+
+
+# ---------------------------------------------------------------------------
+# Setup
+# ---------------------------------------------------------------------------
 
 
 class COHNProvisioner:
-    """Orchestrates COHN provisioning for a GoPro camera via BLE.
+    """Sets up and reads a camera's home network access.
 
-    Usage:
-        provisioner = COHNProvisioner(ble_client)
-        networks = await provisioner.scan_wifi()
-        credentials = await provisioner.provision(ssid="MyWiFi", password="secret")
-        # credentials now contains the camera's COHN IP, username, password, cert
+    Every method raises BluetoothError with a text for the user.
 
     Args:
-        ble_client: Connected GoProBLEClient instance.
-        wifi_connect_timeout: Timeout for camera to connect to WiFi (seconds).
-        cert_create_timeout: Timeout for certificate creation (seconds).
+        ble_client: A connected client.
+        timeout: Seconds the camera gets for each of the slow steps.
+        poll_interval: Seconds between looks at the camera's progress.
     """
 
     def __init__(
-        self,
-        ble_client: GoProBLEClient,
-        wifi_connect_timeout: float = 30.0,
-        cert_create_timeout: float = 15.0,
-    ):
+        self, ble_client: GoProBLEClient, timeout: float = 60.0, poll_interval: float = 1.5,
+    ) -> None:
         self._ble = ble_client
-        self._wifi_connect_timeout = wifi_connect_timeout
-        self._cert_create_timeout = cert_create_timeout
-        self._state = COHNState.IDLE
-        self._credentials = COHNCredentials()
-        self._state_listeners: list = []
-
-    # ------------------------------------------------------------------
-    # Properties
-    # ------------------------------------------------------------------
-
-    @property
-    def state(self) -> COHNState:
-        return self._state
-
-    @property
-    def credentials(self) -> COHNCredentials:
-        return self._credentials
-
-    # ------------------------------------------------------------------
-    # State management
-    # ------------------------------------------------------------------
-
-    def _set_state(self, new_state: COHNState) -> None:
-        old = self._state
-        if old == new_state:
-            return
-        self._state = new_state
-        log.info("COHN state: %s -> %s", old.name, new_state.name)
-        for listener in self._state_listeners:
-            try:
-                listener(old, new_state)
-            except Exception:
-                log.exception("Error in COHN state listener")
-
-    def add_state_listener(self, callback) -> None:
-        """Register a callback(old_state, new_state) for state transitions."""
-        self._state_listeners.append(callback)
-
-    # ------------------------------------------------------------------
-    # WiFi scanning
-    # ------------------------------------------------------------------
-
-    async def scan_wifi(self, timeout: float = 15.0) -> list[WiFiNetwork]:
-        """Ask the camera to scan for WiFi networks.
-
-        Sends RequestStartScan, waits for the scan to complete,
-        then fetches results via RequestGetApEntries.
-
-        Returns:
-            List of WiFiNetwork instances found by the camera.
-        """
-        self._set_state(COHNState.SCANNING_WIFI)
-        log.info("Requesting WiFi scan from camera")
-
-        try:
-            # Send WiFi scan start command
-            request = self._encode_wifi_scan_request()
-            response = await self._ble.write_network_management(request)
-
-            if response is not None:
-                log.debug("WiFi scan start response: %d bytes", len(response))
-            else:
-                log.warning("No response to WiFi scan start (may still work via notification)")
-
-            # Wait for the camera to complete its scan
-            await asyncio.sleep(5.0)
-
-            # Request scan results (scan_id=0 to get latest)
-            results_request = self._encode_wifi_scan_results_request(scan_id=0)
-            results_response = await self._ble.write_network_management(results_request)
-
-            if results_response is None:
-                log.error("No response to WiFi scan results request")
-                self._set_state(COHNState.ERROR)
-                return []
-
-            log.debug("WiFi scan results raw: %d bytes", len(results_response))
-            networks = self._decode_wifi_scan_results(results_response)
-            log.info("Camera found %d WiFi networks", len(networks))
-
-            self._set_state(COHNState.IDLE)
-            return networks
-
-        except Exception as e:
-            log.error("WiFi scan failed: %s", e)
-            self._set_state(COHNState.ERROR)
-            return []
-
-    # ------------------------------------------------------------------
-    # COHN provisioning
-    # ------------------------------------------------------------------
+        self._timeout = timeout
+        self._poll_interval = poll_interval
 
     async def provision(
         self,
         ssid: str,
         password: str,
-        camera_serial: str = "",
+        on_step: Callable[[str], None] = lambda step: None,
     ) -> COHNCredentials:
-        """Provision COHN on the camera.
-
-        Full provisioning flow:
-          1. Connect camera to WiFi network (SSID + password)
-          2. Wait for camera to get IP address
-          3. Create/exchange TLS certificate
-          4. Read COHN credentials from camera
-          5. Return COHNCredentials for secure HTTP access
-
-        Args:
-            ssid: WiFi network SSID to connect the camera to.
-            password: WiFi network password.
-            camera_serial: Camera serial for credential storage.
-
-        Returns:
-            COHNCredentials with provisioned access info.
-            Check .provisioned field for success.
-        """
-        self._credentials = COHNCredentials(
-            camera_serial=camera_serial,
-            ssid=ssid,
-        )
-
-        # Step 1: Connect camera to WiFi
-        wifi_ok = await self._connect_camera_to_wifi(ssid, password)
-        if not wifi_ok:
-            self._credentials.provisioned = False
-            return self._credentials
-
-        # Step 2: Create TLS certificate
-        cert_ok = await self._create_cohn_certificate()
-        if not cert_ok:
-            self._credentials.provisioned = False
-            return self._credentials
-
-        # Step 3: Get COHN status (IP, credentials)
-        status_ok = await self._get_cohn_status()
-        if not status_ok:
-            self._credentials.provisioned = False
-            return self._credentials
-
-        self._credentials.provisioned = True
-        self._set_state(COHNState.PROVISIONED)
-        log.info(
-            "COHN provisioned: camera at %s on '%s'",
-            self._credentials.ip_address,
-            self._credentials.ssid,
-        )
-        return self._credentials
-
-    async def get_status(self) -> COHNCredentials:
-        """Query current COHN status from the camera.
-
-        COHN status is queried via the Query characteristic (b5f90076),
-        not the Network Management characteristic. Uses Feature ID 0xF5
-        and Action ID 0x6F (RequestGetCOHNStatus).
-
-        Returns COHNCredentials with whatever info the camera reports.
-        """
-        log.info("Querying COHN status from camera")
-
-        try:
-            # [FeatureID=0xF5, ActionID=0x6F, protobuf: field1=1 (register)]
-            payload = self._encode_varint_field(1, 1)  # register_cohn_status=True
-            request = bytes([FEATURE_ID_QUERY, COHN_GET_STATUS]) + payload
-            response = await self._ble.write_query(request)
-
-            if response is None:
-                log.warning("No response to COHN status query")
-                return self._credentials
-
-            log.debug("COHN status raw response: %d bytes", len(response))
-            self._decode_cohn_status(response)
-            return self._credentials
-
-        except Exception as e:
-            log.error("COHN status query failed: %s", e)
-            return self._credentials
-
-    async def clear_certificate(self) -> bool:
-        """Clear the COHN TLS certificate on the camera."""
-        log.info("Clearing COHN certificate on camera")
-
-        try:
-            request = bytes([FEATURE_ID_COMMAND, COHN_CLEAR_CERT])
-            response = await self._ble.write_command(request)
-            if response is not None:
-                log.info("COHN certificate cleared")
-                return True
-            return False
-
-        except Exception as e:
-            log.error("Failed to clear COHN cert: %s", e)
-            return False
-
-    # ------------------------------------------------------------------
-    # Internal: WiFi connection
-    # ------------------------------------------------------------------
-
-    async def _connect_camera_to_wifi(
-        self,
-        ssid: str,
-        password: str,
-    ) -> bool:
-        """Send WiFi credentials to the camera and wait for connection."""
-        self._set_state(COHNState.CONNECTING_WIFI)
+        """Join the network and return the credentials. on_step gets "wifi", then "certificate"."""
         remember_secret(ssid)
         remember_secret(password)
-        log.info("Connecting camera to Wi-Fi")
+        await self.finish_pairing()
+        if ssid:
+            on_step("wifi")
+            await self.join_wifi(ssid, password)
+        on_step("certificate")
+        return await self.get_credentials(create=True)
 
+    async def finish_pairing(self) -> None:
+        """Tell the camera that pairing is done. Not every model answers."""
         try:
-            # Encode WiFi connect request with SSID and password
-            request = self._encode_wifi_connect_request(ssid, password)
-            response = await self._ble.write_network_management(request)
-
-            if response is None:
-                log.error("No response to WiFi connect request")
-                self._set_state(COHNState.ERROR)
-                return False
-
-            # Poll WiFi status until connected or timeout
-            connected = await self._poll_wifi_status(
-                timeout=self._wifi_connect_timeout,
+            await self._network(
+                PAIRING_FINISH, number(1, 0) + text(2, "GoMaxWebcam"),
+                feature=FEATURE_ID_WIRELESS_MGMT, timeout=5.0,
             )
+        except BluetoothError as e:
+            log.info("Finishing the pairing was not confirmed: %s", e)
 
-            if not connected:
-                log.error(
-                    "Camera failed to connect to WiFi '%s' within %.0fs",
-                    ssid, self._wifi_connect_timeout,
-                )
-                self._set_state(COHNState.ERROR)
+    # -- Wi-Fi ----------------------------------------------------------
+
+    async def scan_wifi(self) -> list[WiFiNetwork]:
+        """Return the networks the camera can see."""
+        wanted = bytes([FEATURE_ID_NETWORK_MGMT, WIFI_NOTIF_SCAN])
+
+        def ended(message: bytes) -> bool:
+            if not message.startswith(wanted):
                 return False
+            state = _int(_message(message[2:]).get(1))
+            return state == SCAN_SUCCESS or state in SCAN_ENDED
 
-            log.info("Camera connected to Wi-Fi")
-            return True
+        with self._ble.listen(NETWORK_MGMT_RESPONSE_UUID, ended) as result:
+            reply = await self._network(WIFI_SCAN_START)
+            self._check(reply, "The camera could not search for Wi-Fi networks.")
+            found = _message((await self._ble.wait(result, self._timeout))[2:])
+        if _int(found.get(1)) != SCAN_SUCCESS:
+            raise BluetoothError("The camera stopped searching for Wi-Fi networks. Try again.")
 
-        except Exception as e:
-            log.error("WiFi connection failed: %s", e)
-            self._set_state(COHNState.ERROR)
-            return False
-
-    async def _poll_wifi_status(self, timeout: float) -> bool:
-        """Poll the camera's WiFi/COHN status until connected or timeout.
-
-        After WiFi connect, we poll COHN status via the Query characteristic
-        to detect when the camera has obtained an IP address.
-        """
-        import time
-
-        deadline = time.monotonic() + timeout
-        poll_interval = 3.0
-
-        while time.monotonic() < deadline:
-            try:
-                payload = self._encode_varint_field(1, 0)
-                request = bytes([FEATURE_ID_QUERY, COHN_GET_STATUS]) + payload
-                response = await self._ble.write_query(request)
-
-                if response is not None:
-                    self._decode_cohn_status(response)
-                    if self._credentials.ip_address:
-                        return True
-
-            except Exception as e:
-                log.debug("WiFi status poll error: %s", e)
-
-            await asyncio.sleep(poll_interval)
-
-        return False
-
-    # ------------------------------------------------------------------
-    # Internal: Certificate management
-    # ------------------------------------------------------------------
-
-    async def _create_cohn_certificate(self) -> bool:
-        """Create a TLS certificate for COHN HTTPS access."""
-        self._set_state(COHNState.CREATING_CERT)
-        log.info("Creating COHN TLS certificate")
-
-        try:
-            # [FeatureID=0xF1, ActionID=0x67, protobuf: field1=1 (override)]
-            payload = self._encode_varint_field(1, 1)  # override=True
-            request = bytes([FEATURE_ID_COMMAND, COHN_CREATE_CERT]) + payload
-            response = await self._ble.write_command(request)
-
-            if response is None:
-                log.error("No response to certificate creation request")
-                self._set_state(COHNState.ERROR)
-                return False
-
-            # The reply only confirms creation; the certificate is a query
-            request = bytes([FEATURE_ID_QUERY, COHN_GET_CERT])
-            response = await self._ble.write_query(request)
-            cert = self._decode_certificate_response(response or b"")
-            if cert:
-                self._credentials.certificate = cert
-                log.info("COHN certificate created (%d bytes)", len(cert))
-                return True
-            else:
-                log.error("Failed to decode certificate from response")
-                self._set_state(COHNState.ERROR)
-                return False
-
-        except Exception as e:
-            log.error("Certificate creation failed: %s", e)
-            self._set_state(COHNState.ERROR)
-            return False
-
-    async def _get_cohn_status(self) -> bool:
-        """Query COHN status to get IP, credentials, etc."""
-        log.info("Querying COHN status")
-
-        try:
-            payload = self._encode_varint_field(1, 1)  # register_cohn_status=True
-            request = bytes([FEATURE_ID_QUERY, COHN_GET_STATUS]) + payload
-            response = await self._ble.write_query(request)
-
-            if response is None:
-                log.warning("No COHN status response")
-                return False
-
-            self._decode_cohn_status(response)
-
-            # COHN status should now have IP and password
-            if self._credentials.ip_address:
-                return True
-            else:
-                log.warning("COHN status missing IP address")
-                return False
-
-        except Exception as e:
-            log.error("COHN status query failed: %s", e)
-            return False
-
-    # ------------------------------------------------------------------
-    # Protobuf encoding helpers (minimal hand-rolled, no protoc needed)
-    # ------------------------------------------------------------------
-    #
-    # GoPro BLE network management uses a protobuf-like TLV encoding.
-    # Each request is: [feature_id, action_id, ...protobuf_fields]
-    #
-    # Protobuf field encoding:
-    #   field_tag = (field_number << 3) | wire_type
-    #   wire_type 0 = varint, 2 = length-delimited (string/bytes)
-    #
-    # We encode only the fields needed for COHN provisioning.
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _encode_varint(value: int) -> bytes:
-        """Encode an integer as a protobuf varint."""
-        result = bytearray()
-        while value > 0x7F:
-            result.append((value & 0x7F) | 0x80)
-            value >>= 7
-        result.append(value & 0x7F)
-        return bytes(result)
-
-    @staticmethod
-    def _encode_length_delimited(field_number: int, data: bytes) -> bytes:
-        """Encode a protobuf length-delimited field (wire type 2)."""
-        tag = (field_number << 3) | 2
-        return (
-            COHNProvisioner._encode_varint(tag)
-            + COHNProvisioner._encode_varint(len(data))
-            + data
-        )
-
-    @staticmethod
-    def _encode_varint_field(field_number: int, value: int) -> bytes:
-        """Encode a protobuf varint field (wire type 0)."""
-        tag = (field_number << 3) | 0
-        return (
-            COHNProvisioner._encode_varint(tag)
-            + COHNProvisioner._encode_varint(value)
-        )
-
-    def _encode_wifi_scan_request(self) -> bytes:
-        """Encode a WiFi scan start request (RequestStartScan — empty proto)."""
-        return bytes([FEATURE_ID_NETWORK_MGMT, WIFI_SCAN_START])
-
-    def _encode_wifi_scan_results_request(self, scan_id: int = 0) -> bytes:
-        """Encode a WiFi scan results request (RequestGetApEntries).
-
-        Protobuf fields:
-          field 1 (varint): start_index (0)
-          field 2 (varint): max_entries (0 = all)
-          field 3 (varint): scan_id
-        """
-        payload = (
-            self._encode_varint_field(1, 0)          # start_index
-            + self._encode_varint_field(2, 0)         # max_entries (all)
-            + self._encode_varint_field(3, scan_id)   # scan_id
-        )
-        return bytes([FEATURE_ID_NETWORK_MGMT, WIFI_SCAN_RESULTS]) + payload
-
-    def _encode_wifi_connect_request(self, ssid: str, password: str) -> bytes:
-        """Encode a WiFi connect request (RequestConnectNew).
-
-        Protobuf fields:
-          field 1 (string): SSID
-          field 2 (string): password
-        """
-        payload = (
-            self._encode_length_delimited(1, ssid.encode("utf-8"))
-            + self._encode_length_delimited(2, password.encode("utf-8"))
-        )
-        return bytes([FEATURE_ID_NETWORK_MGMT, WIFI_CONNECT_NEW]) + payload
-
-    # ------------------------------------------------------------------
-    # Protobuf decoding helpers
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _decode_varint(data: bytes, offset: int = 0) -> tuple[int, int]:
-        """Decode a protobuf varint. Returns (value, new_offset)."""
-        result = 0
-        shift = 0
-        while offset < len(data):
-            byte = data[offset]
-            result |= (byte & 0x7F) << shift
-            offset += 1
-            if not (byte & 0x80):
-                break
-            shift += 7
-        return result, offset
-
-    @staticmethod
-    def _decode_field(data: bytes, offset: int) -> tuple[int, int, Any, int]:
-        """Decode a single protobuf field.
-
-        Returns (field_number, wire_type, value, new_offset).
-        For wire_type 0: value is int.
-        For wire_type 2: value is bytes.
-        """
-        if offset >= len(data):
-            return 0, 0, None, offset
-
-        tag, offset = COHNProvisioner._decode_varint(data, offset)
-        field_number = tag >> 3
-        wire_type = tag & 0x07
-
-        if wire_type == 0:  # Varint
-            value, offset = COHNProvisioner._decode_varint(data, offset)
-            return field_number, wire_type, value, offset
-        elif wire_type == 2:  # Length-delimited
-            length, offset = COHNProvisioner._decode_varint(data, offset)
-            value = data[offset:offset + length]
-            return field_number, wire_type, bytes(value), offset + length
-        else:
-            # Skip unknown wire types
-            log.debug("Unknown wire type %d for field %d", wire_type, field_number)
-            return field_number, wire_type, None, offset + 1
-
-    def _decode_wifi_scan_results(self, response: bytes) -> list[WiFiNetwork]:
-        """Decode WiFi scan results from a network management response."""
+        scan_id, total = _int(found.get(2)), _int(found.get(3))
         networks: list[WiFiNetwork] = []
-
-        if len(response) < 2:
-            return networks
-
-        # Skip feature_id and action_id header
-        offset = 2
-        while offset < len(response):
+        for start in range(0, total, ENTRIES_PER_REQUEST):
+            count = min(ENTRIES_PER_REQUEST, total - start)
+            body = await self._network(
+                WIFI_SCAN_RESULTS, number(1, start) + number(2, count) + number(3, scan_id),
+            )
             try:
-                fn, wt, value, offset = self._decode_field(response, offset)
-                if wt == 2 and isinstance(value, bytes):
-                    # Each network is a nested protobuf message
-                    network = self._decode_wifi_network(value)
-                    if network.ssid:
-                        networks.append(network)
-            except Exception:
-                break
-
+                networks += [self._network_entry(v) for f, v in fields(body) if f == 3 and isinstance(v, bytes)]
+            except ValueError as e:
+                raise BluetoothError("The camera's list of Wi-Fi networks could not be read.") from e
+        log.info("The camera sees %d Wi-Fi networks", len(networks))
         return networks
 
     @staticmethod
-    def _decode_wifi_network(data: bytes) -> WiFiNetwork:
-        """Decode a single WiFi network from nested protobuf."""
-        network = WiFiNetwork()
-        offset = 0
-        while offset < len(data):
-            try:
-                fn, wt, value, offset = COHNProvisioner._decode_field(data, offset)
-                if fn == 1 and isinstance(value, bytes):
-                    network.ssid = value.decode("utf-8", errors="replace")
-                elif fn == 2 and isinstance(value, int):
-                    network.signal_strength = value
-                elif fn == 3 and isinstance(value, bytes):
-                    network.security = value.decode("utf-8", errors="replace")
-                elif fn == 4 and isinstance(value, int):
-                    network.frequency_mhz = value
-            except Exception:
+    def _network_entry(data: bytes) -> WiFiNetwork:
+        entry = _message(data)
+        return WiFiNetwork(
+            ssid=_str(entry.get(1)), bars=_int(entry.get(2)),
+            frequency_mhz=_int(entry.get(4)), flags=_int(entry.get(5)),
+        )
+
+    async def join_wifi(self, ssid: str, password: str) -> None:
+        """Connect the camera to a network."""
+        # The camera only joins networks that its latest search found
+        network = None
+        for _ in range(2):
+            matches = [n for n in await self.scan_wifi() if n.ssid == ssid]
+            if matches:
+                network = max(matches, key=lambda n: (n.supported, n.known_to_camera, n.bars))
                 break
-        return network
+        if network is None:
+            raise BluetoothError(
+                "The camera cannot see that Wi-Fi network. Check the name, including capital letters, "
+                "and move the camera closer to the router."
+            )
+        if not network.supported:
+            raise BluetoothError(JOIN_ERRORS[11])
 
-    def _decode_wifi_status(self, response: bytes) -> tuple[bool, str]:
-        """Decode WiFi connection status.
+        if network.known_to_camera:
+            try:
+                await self._join(WIFI_CONNECT, text(1, ssid))
+                return
+            except BluetoothError as e:
+                log.info("Joining with the camera's saved password failed (%s), using the new one", e)
+        # Field 10 lets newer cameras join a network without internet access
+        await self._join(WIFI_CONNECT_NEW, text(1, ssid) + text(2, password) + number(10, 1))
 
-        Returns (connected: bool, ip_address: str).
+    async def _join(self, action: int, payload: bytes) -> None:
+        wanted = bytes([FEATURE_ID_NETWORK_MGMT, WIFI_NOTIF_PROVIS])
+
+        def ended(message: bytes) -> bool:
+            return message.startswith(wanted) and self._join_ended(_int(_message(message[2:]).get(1)))
+
+        with self._ble.listen(NETWORK_MGMT_RESPONSE_UUID, ended) as result:
+            reply = await self._network(action, payload)
+            self._check(reply, "The camera refused to connect to that Wi-Fi network.")
+            answer = _message(reply)
+            state = _int(answer.get(2))
+            if not self._join_ended(state):
+                timeout = max(self._timeout, _int(answer.get(3)))
+                state = _int(_message((await self._ble.wait(result, timeout))[2:]).get(1))
+        if state not in JOIN_SUCCESS:
+            raise BluetoothError(JOIN_ERRORS[state])
+        log.info("The camera joined the Wi-Fi network")
+
+    @staticmethod
+    def _join_ended(state: int) -> bool:
+        return state in JOIN_SUCCESS or state in JOIN_ERRORS
+
+    # -- Credentials ----------------------------------------------------
+
+    async def get_credentials(self, create: bool = False) -> COHNCredentials:
+        """Read the credentials, with the certificate if there is one.
+
+        Args:
+            create: Create them if the camera has none, and wait until it is on
+                the network. Existing ones are kept: other apps may use them.
         """
-        connected = False
-        ip_address = ""
-
-        if len(response) < 2:
-            return connected, ip_address
-
-        offset = 2  # Skip header
-        while offset < len(response):
+        creds, connected = await self._status()
+        if create:
+            if not creds.provisioned:
+                log.info("Creating the camera's certificate")
+                reply = await self._command(COHN_CREATE_CERT, number(1, 1))
+                self._check(reply, "The camera could not create its certificate.")
             try:
-                fn, wt, value, offset = self._decode_field(response, offset)
-                if fn == 1 and isinstance(value, int):
-                    # Status field: 1 = connected
-                    connected = value == 1
-                elif fn == 2 and isinstance(value, bytes):
-                    # IP address field
-                    ip_address = value.decode("utf-8", errors="replace")
-            except Exception:
-                break
+                await self._command(COHN_SET_SETTING, number(1, 1))
+            except BluetoothError as e:
+                log.info("Switching on home network access was not confirmed: %s", e)
+            deadline = time.monotonic() + self._timeout
+            while not (creds.provisioned and connected and creds.ip_address and creds.password):
+                if time.monotonic() > deadline:
+                    raise BluetoothError(
+                        "The camera joined the Wi-Fi network but did not become reachable. Try again."
+                        if creds.provisioned else "The camera did not finish its setup. Try again."
+                    )
+                await asyncio.sleep(self._poll_interval)
+                creds, connected = await self._status()
+        if creds.provisioned:
+            body = await self._query(COHN_GET_CERT)
+            creds.certificate = _str(_message(body).get(2))
+            if create and not creds.certificate:
+                raise BluetoothError("The camera did not send its certificate. Try again.")
+        return creds
 
-        return connected, ip_address
+    async def _status(self) -> tuple[COHNCredentials, bool]:
+        status = _message(await self._query(COHN_GET_STATUS, number(1, 0)))
+        creds = COHNCredentials(
+            provisioned=status.get(1) == PROVISIONED,
+            username=_str(status.get(3)),
+            password=_str(status.get(4)),
+            ip_address=_str(status.get(5)),
+            ssid=_str(status.get(7)),
+        )
+        for secret in (creds.password, creds.ssid):
+            if secret:
+                remember_secret(secret)
+        return creds, status.get(2) == NETWORK_CONNECTED
 
-    def _decode_certificate_response(self, response: bytes) -> str:
-        """Decode a ResponseCOHNCert message (field 1: result, 2: PEM).
+    # -- Requests -------------------------------------------------------
 
-        Returns the PEM certificate string, or empty string on failure.
-        """
-        if len(response) < 2:
-            return ""
+    @staticmethod
+    def _check(body: bytes, error: str) -> None:
+        result = _int(_message(body).get(1))
+        if result != RESULT_SUCCESS:
+            raise BluetoothError(f"{error} (code {result})")
 
-        offset = 2  # Skip header
-        while offset < len(response):
-            try:
-                fn, wt, value, offset = self._decode_field(response, offset)
-                if fn == 2 and isinstance(value, bytes):
-                    # Certificate PEM data
-                    return value.decode("utf-8", errors="replace")
-            except Exception:
-                break
+    async def _network(
+        self, action: int, payload: bytes = b"", feature: int = FEATURE_ID_NETWORK_MGMT, timeout: float = 15.0,
+    ) -> bytes:
+        return await self._request(
+            NETWORK_MGMT_REQUEST_UUID, NETWORK_MGMT_RESPONSE_UUID, feature, action, payload, timeout,
+        )
 
-        return ""
+    async def _command(self, action: int, payload: bytes) -> bytes:
+        return await self._request(
+            COMMAND_REQUEST_UUID, COMMAND_RESPONSE_UUID, FEATURE_ID_COMMAND, action, payload,
+        )
 
-    def _decode_cohn_status(self, response: bytes) -> None:
-        """Decode COHN status response and update credentials.
+    async def _query(self, action: int, payload: bytes = b"") -> bytes:
+        return await self._request(
+            QUERY_REQUEST_UUID, QUERY_RESPONSE_UUID, FEATURE_ID_QUERY, action, payload,
+        )
 
-        Response format varies:
-          - Short messages: [action_id, protobuf_fields...]
-          - Extended messages: [feature_id, action_id, protobuf_fields...]
-        We detect by checking if the first byte is a known feature ID.
-        """
-        if len(response) < 2:
-            return
-
-        # Skip feature_id + action_id header
-        if response[0] in (0xF1, 0xF5, 0x02):
-            offset = 2  # [feature_id, action_id, ...]
-        else:
-            offset = 1  # [action_id, ...]
-        # NotifyCOHNStatus protobuf fields:
-        #   1: status (EnumCOHNStatus: 0=UNPROVISIONED, 1=PROVISIONED)
-        #   2: state (EnumCOHNNetworkState)
-        #   3: username (string)
-        #   4: password (string)
-        #   5: ipaddress (string)
-        #   6: enabled (bool)
-        #   7: ssid (string)
-        #   8: macaddress (string)
-        while offset < len(response):
-            try:
-                fn, wt, value, offset = self._decode_field(response, offset)
-                if fn == 1 and isinstance(value, int):
-                    self._credentials.provisioned = value == 1
-                    log.debug("COHN status: %s", "PROVISIONED" if value == 1 else "UNPROVISIONED")
-                elif fn == 2 and isinstance(value, int):
-                    log.debug("COHN network state: %d", value)
-                elif fn == 3 and isinstance(value, bytes):
-                    self._credentials.username = value.decode("utf-8", errors="replace")
-                    log.debug("COHN username: %s", self._credentials.username)
-                elif fn == 4 and isinstance(value, bytes):
-                    self._credentials.password = value.decode("utf-8", errors="replace")
-                    remember_secret(self._credentials.password)
-                elif fn == 5 and isinstance(value, bytes):
-                    self._credentials.ip_address = value.decode("utf-8", errors="replace")
-                    log.debug("COHN IP: %s", self._credentials.ip_address)
-                elif fn == 6 and isinstance(value, int):
-                    log.debug("COHN enabled: %s", bool(value))
-                elif fn == 7 and isinstance(value, bytes):
-                    self._credentials.ssid = value.decode("utf-8", errors="replace")
-                    remember_secret(self._credentials.ssid)
-            except Exception:
-                break
-
-    # ------------------------------------------------------------------
-    # Test helpers
-    # ------------------------------------------------------------------
-
-    def _inject_ble_client(self, mock_client: GoProBLEClient) -> None:
-        """For testing: inject a mock BLE client."""
-        self._ble = mock_client
-        log.debug("Injected mock BLE client")
+    async def _request(
+        self, request: str, response: str, feature: int, action: int, payload: bytes, timeout: float = 15.0,
+    ) -> bytes:
+        reply = await self._ble.exchange(
+            request, response, bytes([feature, action]) + payload,
+            reply=bytes([feature, action | RESPONSE_BIT]), timeout=timeout,
+        )
+        return reply[2:]

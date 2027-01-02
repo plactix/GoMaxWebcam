@@ -72,7 +72,7 @@ FEATURE_ID_COMMAND = 0xF1  # Write to Command characteristic (b5f90072)
 FEATURE_ID_QUERY = 0xF5   # Write to Query characteristic (b5f90076)
 
 # ---------------------------------------------------------------------------
-# COHN Action IDs (from open_gopro.models.constants.ActionId)
+# COHN Action IDs (GoPro calls the home network feature COHN)
 # ---------------------------------------------------------------------------
 
 COHN_CREATE_CERT = 0x67       # RequestCreateCOHNCert → Command char
@@ -81,14 +81,17 @@ COHN_GET_CERT = 0x6E          # RequestCOHNCert → Query char
 COHN_GET_STATUS = 0x6F        # RequestGetCOHNStatus → Query char
 COHN_SET_SETTING = 0x65       # RequestCOHNSetting → Command char
 
-# Response action IDs (in notification responses)
-COHN_GET_STATUS_RESPONSE = 0xEF
+# A reply carries the action ID of its request with the highest bit set
+RESPONSE_BIT = 0x80
+COHN_GET_STATUS_RESPONSE = COHN_GET_STATUS | RESPONSE_BIT
 
 # ---------------------------------------------------------------------------
 # Network Management Feature + Action IDs (Network Mgmt characteristic)
 # ---------------------------------------------------------------------------
 
 FEATURE_ID_NETWORK_MGMT = 0x02
+FEATURE_ID_WIRELESS_MGMT = 0x03
+PAIRING_FINISH = 0x01          # RequestPairingFinish → ends the pairing screen
 
 WIFI_SCAN_START = 0x02         # RequestStartScan → scan response + notification
 WIFI_SCAN_RESULTS = 0x03       # RequestGetApEntries → list of WiFi networks

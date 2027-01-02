@@ -1,7 +1,13 @@
 # Changelog
 
-## 2.0.1
+## 2.1.0
 
+- **The Wi-Fi setup works again.** In 2.0.0 it always failed at its last step. It is rewritten: it needs no extra packages,
+  runs on Python 3.14 too, keeps the access other apps have to the camera, and says what is wrong, such as a wrong password.
+- **New: Bluetooth remote.** Start and stop a recording, take photos, mark highlights, change the mode, see the battery, and
+  put the camera to sleep or wake it. No cable or Wi-Fi needed.
+- Both are on the page **Wi-Fi and Bluetooth**. They are **experimental**: tested against a simulated camera, not a real one
+  yet. Video over Wi-Fi needs a HERO12 or HERO13.
 - The report of **Help test with your GoPro** names the lens the camera says is fitted, such as Macro (issue #1).
 
 ## 2.0.0

@@ -79,7 +79,7 @@ class TestCredentialPersistence:
         mock_transport = _make_mock_cohn_transport()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=creds,
         ), patch(
@@ -103,7 +103,7 @@ class TestCredentialPersistence:
         orch = COHNOrchestrator()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -122,7 +122,7 @@ class TestCredentialPersistence:
         orch = COHNOrchestrator()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=MockCOHNCredentials(),
         ), patch(
@@ -158,7 +158,7 @@ class TestProvisioningEventBus:
         mock_transport = _make_mock_cohn_transport()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=MockCOHNCredentials(),
         ), patch(
@@ -187,7 +187,7 @@ class TestProvisioningEventBus:
             phases_seen.append(status.phase.name if hasattr(status.phase, 'name') else str(status.phase))
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -209,7 +209,7 @@ class TestProvisioningEventBus:
         mock_transport = _make_mock_cohn_transport()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=creds,
         ), patch(
@@ -251,7 +251,7 @@ class TestConcurrentProvisioning:
 
         # First run
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=MockCOHNCredentials(),
         ), patch(
@@ -270,7 +270,7 @@ class TestConcurrentProvisioning:
         # Second run (reuse)
         mock_transport2 = _make_mock_cohn_transport()
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
             return_value=MockCOHNCredentials(ip_address="192.168.1.200"),
         ), patch(
@@ -287,13 +287,13 @@ class TestConcurrentProvisioning:
 
     @pytest.mark.anyio
     async def test_connect_with_credentials_skips_provisioning(self):
-        """connect_with_credentials should NOT call _phase_provision_via_sdk."""
+        """connect_with_credentials should NOT call _phase_provision."""
         orch = COHNOrchestrator()
         creds = MockCOHNCredentials()
         mock_transport = _make_mock_cohn_transport()
 
         with patch(
-            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision_via_sdk",
+            "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_provision",
             new_callable=AsyncMock,
         ) as mock_provision, patch(
             "gomaxwebcam.transport.cohn_orchestrator.COHNOrchestrator._phase_cohn_connect",
@@ -312,14 +312,6 @@ class TestConcurrentProvisioning:
 
 class TestOrchestratorConfig:
     """Verify custom timeouts are respected."""
-
-    def test_default_timeouts(self):
-        orch = COHNOrchestrator()
-        assert orch._ble_scan_timeout == 15.0
-
-    def test_custom_ble_scan_timeout(self):
-        orch = COHNOrchestrator(ble_scan_timeout=5.0)
-        assert orch._ble_scan_timeout == 5.0
 
     def test_initial_status_is_idle(self):
         orch = COHNOrchestrator()

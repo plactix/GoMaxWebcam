@@ -1,35 +1,11 @@
 """
-transport/cohn_orchestrator.py — Integration orchestrator for BLE provisioning → COHN transport.
+transport/cohn_orchestrator.py — Wi-Fi setup from start to finish.
 
-Sequences the full COHN setup using open-gopro SDK:
-  1. BLE scan to discover the GoPro camera (via open-gopro / bleak)
-  2. BLE connect to the camera (via open-gopro WirelessGoPro)
-  3. WiFi connect — camera joins home network (via BLE command)
-  4. COHN provisioning — TLS certificate, credentials (via open-gopro CohnFeature)
-  5. Retrieve COHN credentials (IP, username, password, certificate)
-  6. Hand off to COHNTransport for camera streaming
+  1. BLEProvisioningService puts the camera on the home network over Bluetooth
+  2. A first HTTPS connection checks that this PC can reach it there
 
-The hand-rolled BLE stack (ble/scanner.py, ble/gatt_client.py, ble/cohn.py)
-is dead code — open-gopro owns the entire BLE + COHN lifecycle.
-
-Provides status callbacks at every step so the dashboard can show
-real-time provisioning progress via SSE.
-
-Error handling:
-  - Each step has a timeout and retry logic
-  - Failures at any step produce a clear error message for the dashboard
-  - Partial provisioning state is preserved for retry
-  - Cancellation is supported at any point
-
-Architecture:
-    COHNOrchestrator
-      ├── BLEProvisioningService (open-gopro wrapper)
-      │     └── WirelessGoPro (BLE scan + connect + COHN provision)
-      └── COHNTransport (HTTPS streaming) ← handoff target
-
-Thread model:
-    All methods run on the asyncio event loop.
-    Status callbacks are fired synchronously on the same loop.
+Status callbacks report every step, for the setup wizard. They run on the
+asyncio event loop, like everything else here.
 """
 
 from __future__ import annotations
@@ -104,15 +80,8 @@ StatusCallback = Callable[[OrchestratorStatus], None]
 # Timeouts and retry config
 # ---------------------------------------------------------------------------
 
-BLE_SCAN_TIMEOUT_S = 15.0
-BLE_CONNECT_TIMEOUT_S = 15.0
-PROVISION_TIMEOUT_S = 90.0
-COHN_DISCOVER_TIMEOUT_S = 15.0
-COHN_CONNECT_TIMEOUT_S = 20.0
-COHN_STREAM_START_TIMEOUT_S = 25.0
+PROVISION_TIMEOUT_S = 60.0
 
-MAX_BLE_RETRIES = 2
-MAX_PROVISION_RETRIES = 2
 MAX_COHN_CONNECT_RETRIES = 3
 RETRY_DELAY_S = 2.0
 
@@ -123,46 +92,13 @@ RETRY_DELAY_S = 2.0
 
 
 class COHNOrchestrator:
-    """Sequences BLE provisioning then hands off to COHN transport.
+    """Sets a camera up over Bluetooth, then checks that it is reachable over Wi-Fi."""
 
-    Uses BLEProvisioningService (wrapping open-gopro SDK) for the BLE
-    and COHN provisioning phases.  The hand-rolled BLE stack is dead code.
-
-    Usage (from dashboard endpoint):
-
-        orchestrator = COHNOrchestrator()
-
-        # Option A: Full provisioning + connect
-        transport = await orchestrator.provision_and_connect(
-            wifi_ssid="MyNetwork",
-            wifi_password="secret",
-            on_status=lambda s: sse_publish(s.to_dict()),
-        )
-
-        # Option B: Connect with existing credentials
-        transport = await orchestrator.connect_with_credentials(
-            credentials=stored_creds,
-            on_status=lambda s: sse_publish(s.to_dict()),
-        )
-
-    Args:
-        ble_scan_timeout: BLE scan duration in seconds.
-        ble_adapter: BLE adapter identifier (None = system default).
-    """
-
-    def __init__(
-        self,
-        ble_scan_timeout: float = BLE_SCAN_TIMEOUT_S,
-        ble_adapter: str | None = None,
-    ):
-        self._ble_scan_timeout = ble_scan_timeout
-        self._ble_adapter = ble_adapter
+    def __init__(self) -> None:
         self._status = OrchestratorStatus()
         self._callbacks: list[StatusCallback] = []
         self._cancelled = False
         self._start_time: float = 0.0
-
-        # Components — created during orchestration
         self._provisioning_service: Any = None
         self._transport: Any = None  # COHNTransport
 
@@ -174,20 +110,17 @@ class COHNOrchestrator:
         self,
         wifi_ssid: str,
         wifi_password: str,
-        ble_address: str | None = None,
+        camera_serial: str = "",
         ble_mac: str | None = None,
         on_status: StatusCallback | None = None,
     ) -> Any:
-        """Full orchestration: BLE provision → COHN connect.
-
-        Uses open-gopro SDK for the BLE + COHN provisioning, then
-        creates a COHNTransport for streaming.
+        """Set the camera up over Bluetooth, then connect to it over Wi-Fi.
 
         Args:
             wifi_ssid: Home WiFi network SSID.
             wifi_password: Home WiFi network password.
-            ble_address: Optional specific BLE address/serial suffix.
-                If None, scans for the first available GoPro.
+            camera_serial: Last four digits of the serial number, if known.
+            ble_mac: Bluetooth address. None for the nearest camera.
             on_status: Callback for status updates (for dashboard SSE).
 
         Returns:
@@ -200,39 +133,33 @@ class COHNOrchestrator:
         self._start_time = time.monotonic()
 
         try:
-            # Phase 1-3: BLE scan + connect + COHN provision
-            # (via BLEProvisioningService / open-gopro)
-            credentials = await self._phase_provision_via_sdk(
+            credentials = await self._phase_provision(
                 wifi_ssid=wifi_ssid,
                 wifi_password=wifi_password,
-                target=ble_address,
+                camera_serial=camera_serial,
                 ble_mac=ble_mac,
             )
 
             if credentials is None:
+                if self._cancelled:
+                    return self._fail_cancelled()
                 if self._status.phase != OrchestratorPhase.FAILED:
-                    self._fail("COHN provisioning failed")
+                    self._fail("The setup failed")
                 return None
 
             if self._cancelled:
                 return self._fail_cancelled()
 
-            # Persist credentials to local cache for restart survival.
-            # BLEProvisioningService also persists, but this is a safety net
-            # in case the orchestrator obtained credentials by a different path.
-            self._cache_credentials(credentials)
-
-            # Phase 4: COHN Transport Connect
             transport = await self._phase_cohn_connect(credentials)
             if transport is None:
-                if self._status.phase != OrchestratorPhase.FAILED:
+                if self._status.phase not in (OrchestratorPhase.FAILED, OrchestratorPhase.CANCELLED):
                     self._fail("Failed to connect via COHN")
                 return None
 
             # Done!
             self._update_status(
                 OrchestratorPhase.COMPLETE, 100,
-                f"COHN connected! Camera streaming at {credentials.ip_address}",
+                "The camera is set up and reachable over Wi\u2011Fi",
             )
             self._transport = transport
             return transport
@@ -244,7 +171,7 @@ class COHNOrchestrator:
             self._fail(f"Unexpected error: {e}")
             return None
         finally:
-            await self._cleanup_provisioning()
+            self._provisioning_service = None
             if on_status and on_status in self._callbacks:
                 self._callbacks.remove(on_status)
 
@@ -326,211 +253,83 @@ class COHNOrchestrator:
         )
 
     # ------------------------------------------------------------------
-    # Phase 1-3: BLE Provision via open-gopro SDK
+    # Phases
     # ------------------------------------------------------------------
 
-    async def _phase_provision_via_sdk(
-        self,
-        wifi_ssid: str,
-        wifi_password: str,
-        target: str | None = None,
-        ble_mac: str | None = None,
+    async def _phase_provision(
+        self, wifi_ssid: str, wifi_password: str, camera_serial: str = "", ble_mac: str | None = None,
     ) -> Any:
-        """Run BLE scan + connect + COHN provisioning via open-gopro.
-
-        Delegates to BLEProvisioningService which wraps WirelessGoPro.
-        Maps provisioning progress to orchestrator status updates.
-
-        Returns COHNCredentials on success, None on failure.
-        """
+        """Set the camera up over Bluetooth. Returns COHNCredentials or None."""
         from gomaxwebcam.provisioning import (
             BLEProvisioningService,
             ProvisionPhase,
             ProvisionProgress,
         )
 
-        service = BLEProvisioningService(
-            cohn_db_path=self._get_cohn_db_path(),
-        )
-        self._provisioning_service = service
-
+        service = self._provisioning_service = BLEProvisioningService()
         self._status.wifi_ssid = wifi_ssid
-
-        # Map provisioning phases to orchestrator phases
-        phase_map = {
+        phases = {
             ProvisionPhase.BLE_SCANNING: OrchestratorPhase.BLE_SCANNING,
             ProvisionPhase.BLE_CONNECTING: OrchestratorPhase.BLE_CONNECTING,
-            ProvisionPhase.WIFI_CONNECTING: OrchestratorPhase.PROVISIONING,
-            ProvisionPhase.COHN_PROVISIONING: OrchestratorPhase.PROVISIONING,
-            ProvisionPhase.COMPLETE: OrchestratorPhase.PROVISIONING,
-            ProvisionPhase.FAILED: OrchestratorPhase.FAILED,
         }
 
         def _on_progress(progress: ProvisionProgress) -> None:
-            orch_phase = phase_map.get(
-                progress.phase, OrchestratorPhase.PROVISIONING,
-            )
-            # Scale provisioning progress to 0-60% of orchestrator progress
-            scaled_pct = min(int(progress.progress_pct * 0.6), 60)
-
-            if progress.phase == ProvisionPhase.FAILED:
-                self._fail(progress.error or progress.message)
-            else:
-                self._update_status(orch_phase, scaled_pct, progress.message)
-
             if progress.camera_serial:
-                self._status.camera_name = f"GoPro ({progress.camera_serial})"
+                self._status.camera_name = f"GoPro {progress.camera_serial}"
+            if progress.phase == ProvisionPhase.FAILED:
+                if not self._cancelled:
+                    self._fail(progress.error or progress.message)
+                return
+            self._update_status(
+                phases.get(progress.phase, OrchestratorPhase.PROVISIONING),
+                int(progress.progress_pct * 0.6),
+                progress.message,
+            )
 
         credentials = await service.provision(
-            target=target,
-            wifi_ssid=wifi_ssid,
-            wifi_password=wifi_password,
-            on_progress=_on_progress,
-            ble_timeout=int(self._ble_scan_timeout),
-            provision_timeout=int(PROVISION_TIMEOUT_S),
-            ble_address=ble_mac,
+            wifi_ssid=wifi_ssid, wifi_password=wifi_password, ble_address=ble_mac,
+            camera_serial=camera_serial, on_progress=_on_progress,
+            provision_timeout=PROVISION_TIMEOUT_S,
         )
-
-        if credentials is not None and credentials.provisioned:
+        if credentials is not None:
             self._status.camera_ip = credentials.ip_address
-            self._update_status(
-                OrchestratorPhase.PROVISIONING, 60,
-                f"COHN provisioned! Camera IP: {credentials.ip_address}",
-            )
-            return credentials
-
-        return None
-
-    def _get_cohn_db_path(self):
-        """Get the path to the COHN credential database."""
-        from gomaxwebcam.transport.cohn_persistence import get_default_db_path
-        return get_default_db_path()
-
-    # ------------------------------------------------------------------
-    # Phase 4: COHN Transport Connect
-    # ------------------------------------------------------------------
+        return credentials
 
     async def _phase_cohn_connect(self, credentials: Any) -> Any:
-        """Create and connect the COHN transport.
+        """Connect over Wi-Fi. Returns a connected COHNTransport or None.
 
-        Returns COHNTransport in CONNECTED state, or None on failure.
+        The camera announces its address a moment before it answers there, so
+        the first attempts may fail.
         """
-        ip = getattr(credentials, "ip_address", "")
-        username = getattr(credentials, "username", "")
-        password = getattr(credentials, "password", "")
-        cert_path = getattr(credentials, "certificate", None)
-        ssid = getattr(credentials, "ssid", "")
+        from gomaxwebcam.transport.cohn import COHNTransport
 
-        self._status.camera_ip = ip
-        self._status.wifi_ssid = ssid
-
-        # Phase 4a: Discover (verify reachable)
-        self._update_status(
-            OrchestratorPhase.COHN_DISCOVERING, 65,
-            f"Verifying camera at {ip}...",
+        self._status.camera_ip = credentials.ip_address
+        self._status.wifi_ssid = getattr(credentials, "ssid", "") or self._status.wifi_ssid
+        transport = COHNTransport(
+            ip_address=credentials.ip_address,
+            username=credentials.username,
+            password=credentials.password,
+            certificate=credentials.certificate,
         )
-
         for attempt in range(1, MAX_COHN_CONNECT_RETRIES + 1):
-            try:
-                from gomaxwebcam.transport.cohn import COHNTransport
-
-                transport = COHNTransport(
-                    ip_address=ip,
-                    username=username,
-                    password=password,
-                    ssl_cert_path=cert_path if cert_path and not cert_path.startswith("-----") else None,
-                )
-
-                # If certificate is PEM text (not a path), we'll handle it
-                # by disabling SSL verification (camera uses self-signed certs)
-
-                # Inject credentials
-                transport._inject_credentials(username, password)
-                transport._inject_camera_ip(ip)
-
-                # Discover (sets base_url and validates reachability)
-                discovered = await asyncio.wait_for(
-                    transport.discover(timeout=COHN_DISCOVER_TIMEOUT_S),
-                    timeout=COHN_DISCOVER_TIMEOUT_S + 5,
-                )
-
-                if not discovered:
-                    if attempt < MAX_COHN_CONNECT_RETRIES:
-                        self._update_status(
-                            OrchestratorPhase.COHN_DISCOVERING, 65,
-                            f"Camera not reachable at {ip}, retrying ({attempt}/{MAX_COHN_CONNECT_RETRIES})...",
-                        )
-                        await asyncio.sleep(RETRY_DELAY_S * attempt)
-                        continue
-                    self._fail(f"Camera not reachable at {ip}")
-                    return None
-
-                # Phase 4b: Connect (HTTPS session)
-                self._update_status(
-                    OrchestratorPhase.COHN_CONNECTING, 80,
-                    f"Connecting to camera at {ip} via HTTPS...",
-                )
-
-                connected = await asyncio.wait_for(
-                    transport.connect(),
-                    timeout=COHN_CONNECT_TIMEOUT_S + 5,
-                )
-
-                if connected:
-                    self._status.transport_state = "CONNECTED"
-
-                    # Phase 4c: Start stream
-                    self._update_status(
-                        OrchestratorPhase.COHN_STREAMING, 90,
-                        f"Starting stream from {ip}...",
-                    )
-
-                    try:
-                        stream_info = await asyncio.wait_for(
-                            transport.start_stream(),
-                            timeout=COHN_STREAM_START_TIMEOUT_S,
-                        )
-                        if stream_info is not None:
-                            self._status.transport_state = "STREAMING"
-                            self._update_status(
-                                OrchestratorPhase.COHN_STREAMING, 95,
-                                f"COHN streaming from {ip} (port {stream_info.port})",
-                            )
-                        else:
-                            log.warning(
-                                "Stream start returned None, transport is connected but not streaming"
-                            )
-                            self._update_status(
-                                OrchestratorPhase.COHN_STREAMING, 95,
-                                f"COHN transport connected to {ip} (stream start deferred)",
-                            )
-                    except (asyncio.TimeoutError, Exception) as e:
-                        log.warning("Stream start failed (non-fatal): %s", e)
-                        self._update_status(
-                            OrchestratorPhase.COHN_STREAMING, 95,
-                            f"COHN connected to {ip} (stream start deferred)",
-                        )
-
-                    return transport
-
-                if attempt < MAX_COHN_CONNECT_RETRIES:
-                    self._update_status(
-                        OrchestratorPhase.COHN_CONNECTING, 80,
-                        f"COHN connect failed, retrying ({attempt}/{MAX_COHN_CONNECT_RETRIES})...",
-                    )
-                    await transport.disconnect()
-                    await asyncio.sleep(RETRY_DELAY_S * attempt)
-
-            except asyncio.TimeoutError:
-                log.warning("COHN connect attempt %d timed out", attempt)
-                if attempt < MAX_COHN_CONNECT_RETRIES:
-                    await asyncio.sleep(RETRY_DELAY_S * attempt)
-            except Exception as e:
-                log.warning("COHN connect attempt %d failed: %s", attempt, e)
-                if attempt < MAX_COHN_CONNECT_RETRIES:
-                    await asyncio.sleep(RETRY_DELAY_S * attempt)
-
-        self._fail(f"Failed to connect to camera via COHN at {ip}")
+            self._update_status(
+                OrchestratorPhase.COHN_CONNECTING, 65 + 10 * (attempt - 1),
+                "Connecting to the camera over Wi\u2011Fi\u2026",
+            )
+            if await transport.discover() and await transport.connect():
+                self._status.transport_state = "CONNECTED"
+                return transport
+            if self._cancelled:
+                break
+            if attempt < MAX_COHN_CONNECT_RETRIES:
+                await asyncio.sleep(RETRY_DELAY_S * attempt)
+        await transport.disconnect()
+        if self._cancelled:
+            return self._fail_cancelled()
+        self._fail(
+            "The camera is on your Wi\u2011Fi, but this PC cannot reach it. Is the PC on the same network? "
+            f"({transport.stats.last_error or 'no answer'})"
+        )
         return None
 
     # ------------------------------------------------------------------
@@ -607,79 +406,3 @@ class COHNOrchestrator:
                 cb(self._status)
             except Exception:
                 log.exception("Error in orchestrator status callback")
-
-    # ------------------------------------------------------------------
-    # Credential caching
-    # ------------------------------------------------------------------
-
-    def _cache_credentials(self, credentials: Any) -> bool:
-        """Cache COHN credentials to local persistence after provisioning.
-
-        Writes credentials to the CohnCredentialStore so they survive
-        app restarts. Uses the same DB path as BLEProvisioningService.
-
-        Args:
-            credentials: COHNCredentials from provisioning (must have
-                ip_address, username, password, certificate, camera_serial).
-
-        Returns:
-            True if cached successfully, False on error.
-        """
-        ip = getattr(credentials, "ip_address", "")
-        username = getattr(credentials, "username", "")
-        password = getattr(credentials, "password", "")
-        certificate = getattr(credentials, "certificate", "")
-        serial = getattr(credentials, "camera_serial", "")
-
-        if not (ip and username and password):
-            log.debug(
-                "Skipping credential cache: incomplete credentials "
-                "(ip=%s, user=%s, serial=%s)", ip, username, serial,
-            )
-            return False
-
-        try:
-            from gomaxwebcam.transport.cohn_persistence import (
-                CohnCredentialStore,
-                StoredCOHNCredentials,
-            )
-
-            store = CohnCredentialStore(db_path=self._get_cohn_db_path())
-            stored = StoredCOHNCredentials(
-                ip_address=ip,
-                username=username,
-                password=password,
-                certificate=certificate,
-                camera_serial=serial,
-            )
-            ok = store.store_credentials(stored)
-            if ok:
-                log.info(
-                    "Credentials cached for serial %s (ip=%s)", serial, ip,
-                )
-            return ok
-
-        except Exception as e:
-            log.warning("Failed to cache credentials: %s", e)
-            return False
-
-    # ------------------------------------------------------------------
-    # Cleanup
-    # ------------------------------------------------------------------
-
-    async def _cleanup_provisioning(self) -> None:
-        """Clean up provisioning service resources."""
-        if self._provisioning_service is not None:
-            try:
-                await self._provisioning_service.close()
-            except Exception as e:
-                log.debug("Provisioning service cleanup error: %s", e)
-            self._provisioning_service = None
-
-    # ------------------------------------------------------------------
-    # Test helpers
-    # ------------------------------------------------------------------
-
-    def _inject_provisioning_service(self, mock_service: Any) -> None:
-        """For testing: inject a mock BLEProvisioningService."""
-        self._provisioning_service = mock_service

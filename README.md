@@ -26,7 +26,7 @@ Free and open source. No account and no telemetry; the video never leaves your P
 2. Open **Terminal** (or Command Prompt) and run:
 
    ```
-   python -m pip install https://github.com/plactix/GoMaxWebcam/archive/refs/tags/v2.0.1.zip
+   python -m pip install https://github.com/plactix/GoMaxWebcam/archive/refs/tags/v2.1.0.zip
    python -m gomaxwebcam
    ```
 
@@ -48,7 +48,8 @@ macOS, Linux, a desktop shortcut, updating, removing and problems: [docs/INSTALL
 | HERO13 Black, USB, Windows 11 | Works. Tested with firmware H24.01.02.14.00, including 10 minutes without a dropped frame |
 | HERO9 to HERO12, USB | Should work, they offer the same webcam interface. **Not tested yet** |
 | macOS and Linux | Written for, but **untested on real hardware** |
-| Wireless over home Wi-Fi (HERO12, HERO13) | Experimental, **untested on a real camera** |
+| Video over home Wi-Fi (HERO12, HERO13) | Experimental. Works with a simulated camera, **not tested on a real one yet** |
+| Bluetooth remote | Experimental. Works with a simulated camera, **not tested on a real one yet** |
 
 HERO8 and older have no USB webcam interface that this app can use.
 
@@ -57,6 +58,18 @@ minutes and writes a short report, which you can read and then email yourself. N
 the report contains no serial number, Wi-Fi name, address or picture.
 
 ![The guided camera test while it is running](docs/screenshots/test.png)
+
+## Without a cable
+
+Experimental, see above. Everything is on the page **Wi-Fi and Bluetooth**, and this PC needs Bluetooth.
+
+- **Video over your home Wi-Fi** (HERO12 and HERO13): open the setup wizard, choose the camera, and enter the name and
+  password of the Wi-Fi this PC is on. It is needed once; afterwards the app connects by itself.
+- **Bluetooth remote**: record, take photos, mark highlights, change the mode, see the battery, sleep and wake. Bluetooth
+  is too slow for video, and a camera cannot record while it is a webcam.
+
+If the camera is not found, open its Preferences > Wireless Connections > Connect Device (or Pair Device), and quit
+GoPro's phone app.
 
 ## Options
 

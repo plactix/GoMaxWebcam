@@ -139,7 +139,7 @@ class TestErrorStates:
 
     def test_no_credentials_hint_mentions_setup(self):
         hint = _info("NO_CREDENTIALS")["state_hint"].lower()
-        assert "setup" in hint or "wizard" in hint
+        assert "bluetooth" in hint      # The name of the page that helps
 
     def test_timeout_ui_state(self):
         assert _info("TIMEOUT")["ui_state"] == "error"

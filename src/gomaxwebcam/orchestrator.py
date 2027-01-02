@@ -209,7 +209,7 @@ class AppOrchestrator:
         self._dashboard_port = port
 
         # Import here to avoid circular imports at module level
-        from gomaxwebcam.dashboard.app import create_app
+        from gomaxwebcam.dashboard.app import create_app, release_bluetooth
 
         # Build the lifespan that ties orchestrator lifecycle to FastAPI
         @asynccontextmanager
@@ -221,6 +221,7 @@ class AppOrchestrator:
                 yield
             finally:
                 log.info("FastAPI lifespan: stopping AppOrchestrator...")
+                await release_bluetooth(app)
                 await self.stop()
 
         # Create the FastAPI app via the existing factory, then attach lifespan

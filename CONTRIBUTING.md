@@ -13,7 +13,7 @@ git clone https://github.com/plactix/GoMaxWebcam.git
 cd GoMaxWebcam
 python -m venv .venv
 .venv\Scripts\activate          # macOS and Linux: source .venv/bin/activate
-python -m pip install -e ".[dev,wireless]"
+python -m pip install -e ".[dev]"
 ```
 
 **Without a camera**, run the pretend GoPro in one terminal and the app in another. The first variable keeps your real
@@ -50,7 +50,7 @@ python -m pytest tests/v2 -q
 | `driver.py`, `UnityCapture/` | The Windows virtual camera |
 | `dashboard/` | Web server and the page (`static/index.html`, Alpine.js, no build step) |
 | `camera_test.py`, `camera_report.py`, `privacy.py` | Guided test, its report, and removing private details |
-| `ble/`, `provisioning.py` | Experimental Wi-Fi setup over Bluetooth |
+| `ble/`, `provisioning.py` | Experimental Wi-Fi setup and remote over Bluetooth |
 
 `src/*.py` outside `gomaxwebcam/`, `tests/*.py` outside `tests/v2/`, and `bin/` belong to v1. They are not installed.
 
