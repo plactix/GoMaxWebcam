@@ -3,11 +3,16 @@
 import asyncio
 import socket
 import sys
+import threading
+import time
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import av
 import httpx
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
@@ -23,9 +28,46 @@ from gomaxwebcam.transport_manager import ManagerState, TransportManager
 pytestmark = [pytest.mark.no_gopro_needed, pytest.mark.asyncio]
 
 
+class Video:
+    """Sends a moving test picture as a camera does. Needs no ffmpeg program, which CI machines lack."""
+
+    def __init__(self, port: int) -> None:
+        self._target = ("127.0.0.1", port)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._send, daemon=True)
+        self._thread.start()
+
+    def write(self, data) -> int:
+        data = bytes(data)
+        for start in range(0, len(data), 1316):
+            self._socket.sendto(data[start:start + 1316], self._target)
+        return len(data)
+
+    def _send(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as self._socket, \
+                av.open(self, "w", format="mpegts") as out:
+            stream = out.add_stream("mpeg2video", rate=30)
+            stream.width, stream.height, stream.pix_fmt, stream.gop_size = 1280, 720, "yuv420p", 15
+            number = 0
+            while not self._stop.is_set():
+                picture = np.full((720, 1280, 3), number * 5 % 256, np.uint8)
+                frame = av.VideoFrame.from_ndarray(picture, format="bgr24")
+                frame.pts, frame.time_base = number, Fraction(1, 30)
+                out.mux(stream.encode(frame))
+                number += 1
+                time.sleep(1 / 30)
+
+    def kill(self) -> None:
+        self._stop.set()
+
+    def wait(self) -> None:
+        self._thread.join(5)
+
+
 @pytest.fixture
 async def rig():
-    camera = FakeGoPro()
+    camera = FakeGoPro(ffmpeg="none")
+    camera._start_video = lambda: setattr(camera, "_video", Video(camera.stream_args[2]))
     server = serve(camera, port=0)
     client = CameraHttpClient("127.0.0.1", server.server_address[1])
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
