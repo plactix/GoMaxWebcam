@@ -103,6 +103,15 @@ def test_basic_and_advanced_view():
     }
 
 
+def test_webcam_and_camera_control_are_separate():
+    out = run("""
+      out.first = d.task; d.setTask('camera'); out.nothing_sent = posts.length;
+      d.camState.encoding = true; out.recording = d.recordingNow();
+      d.camState.encoding = false; d.remote.recording = true; out.remote = d.recordingNow();
+    """)
+    assert out == {"first": "webcam", "nothing_sent": 0, "recording": True, "remote": True}
+
+
 def test_choices_come_from_the_camera():
     out = run("""
       out.before = d.resolutionChoices(); d.supported.resolutions = ['720p', '1080p', '4K@31'];

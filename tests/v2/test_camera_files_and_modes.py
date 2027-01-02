@@ -142,18 +142,6 @@ async def test_files_are_reachable_while_the_webcam_is_off():
     assert not usb.is_connected
 
 
-async def test_a_switch_by_hand_is_not_undone_while_usb_stays_plugged_in():
-    for plugged_in in (True, False):
-        manager = TransportManager(event_bus=EventBus())
-        manager._transports = {"USB": transport(), "COHN": transport()}
-        manager._running, manager._active_name = True, "USB"
-        manager._try_start_transport = AsyncMock(return_value=True)
-        manager._check_usb_presence = AsyncMock(return_value=object() if plugged_in else None)
-        assert await manager.force_failover("COHN")
-        assert (manager._usb_poll_task is None) == plugged_in
-        manager._stop_usb_poll()
-
-
 @pytest.mark.parametrize("error, tries", [(httpx.ConnectTimeout, 2), (httpx.ReadTimeout, 1)])
 async def test_only_a_command_that_never_arrived_is_sent_again(error, tries):
     client, lost = SimpleNamespace(request=AsyncMock(side_effect=error(""))), AsyncMock()

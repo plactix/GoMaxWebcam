@@ -40,6 +40,7 @@ def compute_status_info(
     no_video: bool = False,
     output_available: bool | None = None,
     output_device: str = "",
+    switching: bool = False,
 ) -> dict:
     """Compute human-readable label and hint from raw backend states.
 
@@ -59,6 +60,7 @@ def compute_status_info(
         no_video:         True when frames have been missing for a while.
         output_available: Whether a virtual camera is open (None = unknown).
         output_device:    Name of the virtual camera in other apps.
+        switching:        Another connection is taking over.
 
     Returns:
         dict with three keys:
@@ -76,6 +78,13 @@ def compute_status_info(
             "Webcam is off",
             "The camera is free to cool down and charge. Turn it on when you need it.",
             "paused",
+        )
+
+    if switching:
+        return _r(
+            "Switching connection\u2026",
+            "Other apps see the last picture until the new connection is ready.",
+            "freeze_frame",
         )
 
     # ── Not connected, but the app keeps trying ─────────────────────────────

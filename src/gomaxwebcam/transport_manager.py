@@ -56,6 +56,7 @@ PLUG_IN_CHECK_INTERVAL_S = 1.0
 # USB re-detection polling (fail-back from COHN)
 USB_POLL_INTERVAL_S = 5.0       # How often to check USB bus when COHN is active
 USB_POLL_INITIAL_DELAY_S = 3.0  # Wait before first poll after failover settles
+USB_RETRY_CAP_S = 30.0          # Longest pause between tries of a silent USB camera
 
 
 def _current_task() -> Optional[asyncio.Task]:
@@ -168,6 +169,16 @@ class TransportManager:
 
         #: The user turned the webcam off; nothing connects until reconnect()
         self.suspended = False
+
+        #: The camera is plugged in but does not answer over USB, so the
+        #: current connection is kept
+        self.usb_silent = False
+
+        #: How Wi-Fi stands by while USB is in use; see standby.py
+        self.wifi_standby = ""
+
+        # The user left USB with the cable in: stay until it is plugged in anew
+        self._usb_declined = False
 
         # Stats
         self._failover_count: int = 0
@@ -505,8 +516,9 @@ class TransportManager:
                 detail=f"Transport '{failed_name}' failed ({reason}), switching...",
             ))
 
-            # Step 2: Clean up the failed transport
-            await self._cleanup_transport(failed_name)
+            # Step 2: Clean up the failed transport. The camera is gone, so
+            # there is nobody to say goodbye to.
+            await self._release(failed_name)
 
             # Step 3: Try next transports in priority order
             next_name = await self._try_failover_chain(failed_name)
@@ -563,31 +575,19 @@ class TransportManager:
                 if self._config.auto_recovery:
                     self._start_recovery_loop()
 
+    def _others(self, name: str) -> list[str]:
+        """Registered transports to try instead of this one, starting after it."""
+        priority = self._config.priority
+        start = priority.index(name) + 1 if name in priority else 0
+        return [n for n in priority[start:] + priority[:start] if n != name and n in self._transports]
+
     async def _try_failover_chain(self, failed_name: str) -> Optional[str]:
         """Try each transport after the failed one in priority order.
 
         Returns the name of the transport that was successfully started,
         or None if all transports failed.
         """
-        priority = self._config.priority
-
-        # Build ordered list: transports after the failed one, wrapping around
-        # but excluding the failed transport itself
-        candidates: list[str] = []
-        if failed_name in priority:
-            idx = priority.index(failed_name)
-            for i in range(1, len(priority)):
-                candidate = priority[(idx + i) % len(priority)]
-                if candidate != failed_name and candidate in self._transports:
-                    candidates.append(candidate)
-        else:
-            # Failed transport not in priority — try all registered
-            candidates = [
-                n for n in priority
-                if n != failed_name and n in self._transports
-            ]
-
-        for name in candidates:
+        for name in self._others(failed_name):
             log.info("Attempting failover to '%s'", name)
             success = await self._try_start_transport(name)
             if success:
@@ -595,6 +595,32 @@ class TransportManager:
             log.warning("Failover to '%s' failed, trying next", name)
 
         return None
+
+    async def _release(self, name: str) -> None:
+        """Close a connection without sending the camera anything."""
+        transport = self._transports.get(name)
+        if transport is None:
+            return
+        try:
+            await asyncio.wait_for(transport.release(), timeout=5.0)
+        except Exception as e:
+            log.debug("Error releasing '%s': %s", name, e)
+
+    async def _connect_quietly(self, name: str) -> bool:
+        """Connect a transport while another one may be in use.
+
+        Never ends webcam mode: it is probably the same camera, and the picture
+        over the other connection must go on.
+        """
+        transport = self._transports[name]
+        try:
+            if (await asyncio.wait_for(transport.discover(), self._config.discover_timeout_s)
+                    and await asyncio.wait_for(transport.connect(), self._config.connect_timeout_s)):
+                return True
+        except Exception as e:
+            log.info("No connection over '%s': %r", name, e)
+        await self._release(name)
+        return False
 
     async def _try_start_transport(self, name: str) -> bool:
         """Attempt to discover, connect, and start stream on a transport.
@@ -629,21 +655,7 @@ class TransportManager:
                 log.info("Transport '%s' connect failed", name)
                 return False
 
-            # Start stream
-            stream_info = await asyncio.wait_for(
-                transport.start_stream(),
-                timeout=cfg.stream_timeout_s,
-            )
-            if stream_info is None:
-                log.warning("Transport '%s' start_stream failed", name)
-                await transport.disconnect()
-                return False
-
-            log.info(
-                "Transport '%s' started successfully (stream=%s:%d)",
-                name, stream_info.host, stream_info.port,
-            )
-            return True
+            return await self._start_video(name, transport)
 
         except asyncio.TimeoutError:
             log.warning("Transport '%s' timed out during startup", name)
@@ -659,6 +671,24 @@ class TransportManager:
             except Exception:
                 pass
             return False
+
+    async def _start_video(self, name: str, transport: Transport) -> bool:
+        """Start the stream of a connected transport."""
+        # Start stream
+        stream_info = await asyncio.wait_for(
+            transport.start_stream(),
+            timeout=self._config.stream_timeout_s,
+        )
+        if stream_info is None:
+            log.warning("Transport '%s' start_stream failed", name)
+            await transport.disconnect()
+            return False
+
+        log.info(
+            "Transport '%s' started successfully (stream=%s:%d)",
+            name, stream_info.host, stream_info.port,
+        )
+        return True
 
     async def _cleanup_transport(self, name: str) -> None:
         """Clean up a failed transport (stop stream, disconnect)."""
@@ -841,49 +871,68 @@ class TransportManager:
     # ------------------------------------------------------------------
 
     async def force_failover(self, target_name: str = "") -> bool:
-        """Manually trigger failover to a specific transport.
+        """Switch to a specific transport, or to the next one in priority order.
 
-        If target_name is empty, fails over to the next in priority order.
-        If that does not work, the previous transport is started again.
+        The new connection is made first. Until it works the current one is not
+        touched, so a switch that cannot work costs no picture.
 
-        Returns True if the failover succeeded.
+        Returns True if the target is now in use.
         """
         if not self._running:
             return False
-
-        old_name = self._active_name
 
         if target_name and target_name not in self._transports:
             log.error("Cannot failover to '%s': not registered", target_name)
             return False
 
         async with self._failover_lock:
+            old_name = self._active_name
+            old = self._transports.get(old_name)
+            if target_name and target_name == old_name and old is not None and old.is_streaming:
+                return True
+            if not old_name:
+                # Nothing to protect
+                self._state = ManagerState.FAILING_OVER
+
+            new_name = ""
+            for name in [target_name] if target_name else self._others(old_name):
+                if await self._connect_quietly(name):
+                    new_name = name
+                    break
+
+            if not new_name and old is not None and old.is_connected:
+                log.info("'%s' does not answer, staying on '%s'", target_name or "another connection", old_name)
+                return False
+
             self._state = ManagerState.FAILING_OVER
             self._trigger_freeze()
             self._bus.publish(connection_event(
                 old_state="STREAMING",
                 new_state="FREEZE_FRAME",
                 transport_name=old_name,
-                detail="Manual failover initiated",
+                detail="Switching connection",
             ))
 
-            # Clean up current transport
-            if old_name:
+            if old_name and old_name != new_name:
                 await self._cleanup_transport(old_name)
 
-            new_name: Optional[str] = target_name
-            if not target_name:
-                new_name = await self._try_failover_chain(old_name)
-            elif not await self._try_start_transport(target_name):
-                new_name = None
-            switched = new_name is not None
+            switched = False
+            if new_name:
+                try:
+                    async with self._start_lock:
+                        switched = await self._start_video(new_name, self._transports[new_name])
+                except Exception as e:
+                    log.warning("Starting video over '%s' failed: %r", new_name, e)
+                if not switched:
+                    await self._cleanup_transport(new_name)
 
             # The switch did not work out: go back to what worked before
-            if new_name is None and old_name and await self._try_start_transport(old_name):
-                log.warning("Could not switch, staying on '%s'", old_name)
-                new_name = old_name
+            if not switched:
+                new_name = old_name if old_name and await self._try_start_transport(old_name) else ""
+                if new_name:
+                    log.warning("Could not switch, staying on '%s'", old_name)
 
-            if new_name is None:
+            if not new_name:
                 self._enter_recovery()
                 self._bus.publish(connection_event(
                     old_state="FREEZE_FRAME",
@@ -894,17 +943,18 @@ class TransportManager:
                 return False
 
             self._active_name = new_name
-            self._state = ManagerState.ACTIVE
-            self._trigger_unfreeze()
             if switched:
                 self._bus.publish(transport_event(
                     old_transport=old_name,
                     new_transport=new_name,
                     reason="manual",
                 ))
+                if new_name != "USB" and target_name:
+                    # The user chose this with the cable in: stay here
+                    self._usb_declined = await self._usb_is_plugged_in()
             await self._notify_transport_switch(new_name)
-            if switched and target_name and await self._usb_is_plugged_in():
-                self._stop_usb_poll()  # The user chose this with the cable in: stay here
+            self._state = ManagerState.ACTIVE
+            self._trigger_unfreeze()
             self._bus.publish(connection_event(
                 old_state="FREEZE_FRAME",
                 new_state="STREAMING",
@@ -1052,8 +1102,11 @@ class TransportManager:
         if self._usb_poll_task is not None and not self._usb_poll_task.done():
             return  # Already polling
 
-        # Only poll if USB is a registered transport
-        if "USB" not in self._transports:
+        # Only when USB is to be preferred over the connection in use
+        priority = self._config.priority
+        if "USB" not in self._transports or "USB" not in priority:
+            return
+        if self._active_name in priority and priority.index(self._active_name) < priority.index("USB"):
             return
 
         self._usb_poll_task = asyncio.create_task(
@@ -1073,18 +1126,16 @@ class TransportManager:
         self._usb_poll_task = None
 
     async def _usb_poll_loop(self) -> None:
-        """Background loop that checks USB bus for GoPro device presence.
+        """Move to USB when a GoPro is plugged in, once it answers there.
 
-        Runs while COHN is the active transport.  When a GoPro is found:
-          1. Publishes ``USB_REDETECTED`` event on the EventBus
-          2. Triggers ``force_failover("USB")`` to switch back
-
-        The loop exits when:
-          - USB is re-detected and failback initiated
-          - COHN is no longer the active transport
-          - Manager is stopped
-          - Task is cancelled
+        A camera can be on the USB bus without answering, for example right
+        after plugging it in. Until it does answer, the current connection is
+        left alone and trying again gets less frequent.
         """
+        interval = min(self._config.usb_poll_interval_s, PLUG_IN_CHECK_INTERVAL_S)
+        tries = 0
+        retry_at = 0.0
+        self.usb_silent = False
         try:
             # Initial delay — let failover settle before first poll
             await asyncio.sleep(USB_POLL_INITIAL_DELAY_S)
@@ -1096,40 +1147,34 @@ class TransportManager:
                     log.debug("USB poll error (non-fatal): %s", exc)
                     device = None
 
-                if device is not None:
-                    serial = getattr(device, "serial_number", "") or ""
-                    ip = getattr(device, "camera_ip", "") or ""
-                    log.info(
-                        "USB device re-detected! serial=%s ip=%s — initiating fail-back",
-                        serial or "unknown", ip or "unknown",
-                    )
+                if device is None:
+                    tries, retry_at = 0, 0.0
+                    self._usb_declined = self.usb_silent = False
+                elif not self._usb_declined and time.monotonic() >= retry_at:
+                    if tries == 0:
+                        serial = getattr(device, "serial_number", "") or ""
+                        ip = getattr(device, "camera_ip", "") or ""
+                        log.info("USB device re-detected! serial=%s ip=%s", serial or "unknown", ip or "unknown")
+                        self._bus.publish(usb_redetected_event(camera_serial=serial, camera_ip=ip))
 
-                    # Publish event so dashboard/SSE subscribers are notified
-                    self._bus.publish(usb_redetected_event(
-                        camera_serial=serial,
-                        camera_ip=ip,
-                    ))
-
-                    # Trigger fail-back to USB (runs under failover lock)
-                    success = await self.force_failover("USB")
-                    if success:
+                    if await self.force_failover("USB"):
                         log.info("USB fail-back succeeded")
-                    else:
-                        log.warning("USB fail-back failed — will retry on next poll")
-                        # Don't exit loop; keep polling so we retry
-                        await asyncio.sleep(self._config.usb_poll_interval_s)
-                        continue
+                        return
+                    tries += 1
+                    self.usb_silent = tries > 1  # The first try is often too early
+                    pause = min(self._config.usb_poll_interval_s * 2 ** (tries - 1), USB_RETRY_CAP_S)
+                    retry_at = time.monotonic() + pause
+                    log.info("USB does not answer yet, trying again in %.0fs", pause)
 
-                    # Failback succeeded — stop polling
-                    return
-
-                await asyncio.sleep(self._config.usb_poll_interval_s)
+                await asyncio.sleep(interval)
 
         except asyncio.CancelledError:
             log.debug("USB poll loop cancelled")
             raise
         except Exception:
             log.exception("USB poll loop unexpected error")
+        finally:
+            self.usb_silent = False
 
     async def _check_usb_presence(self):
         """Check if a GoPro USB device is present on the bus.

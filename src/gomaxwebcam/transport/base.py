@@ -222,6 +222,10 @@ class Transport(ABC):
 
     # -- Optional overrides --
 
+    async def release(self) -> None:
+        """Close the connection without telling the camera, which goes on as it is."""
+        await self.disconnect()
+
     async def health_check(self) -> bool:
         """Check if the transport connection is healthy.
 

@@ -15,7 +15,8 @@ FIND = "gomaxwebcam.discovery.find_gopro_device"
 @pytest.fixture
 def app():
     app = create_app(auth_token="t")
-    app.state.orchestrator = SimpleNamespace(transport_manager=SimpleNamespace(reconnect=AsyncMock()))
+    app.state.orchestrator = SimpleNamespace(transport_manager=SimpleNamespace(
+        reconnect=AsyncMock(), force_failover=AsyncMock(), active_transport=None))
     return app
 
 
@@ -29,6 +30,14 @@ def test_a_camera_is_connected(app):
     answer = press(app, return_value=SimpleNamespace()).json()
     assert answer["found"] is True and "found on USB" in answer["message"]
     app.state.orchestrator.transport_manager.reconnect.assert_called_once()
+
+
+def test_a_picture_over_wifi_is_kept_until_usb_works(app):
+    manager = app.state.orchestrator.transport_manager
+    manager.active_transport = SimpleNamespace()
+    assert press(app, return_value=SimpleNamespace()).json()["found"]
+    manager.force_failover.assert_called_once_with("USB")
+    manager.reconnect.assert_not_called()
 
 
 def test_no_camera_says_what_to_check(app):

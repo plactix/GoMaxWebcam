@@ -162,8 +162,7 @@ class TestUSBToCOHNFailoverIntegration:
         assert freeze_log == ["frozen"], "Freeze must fire before failover attempt"
 
         # Phase 4: Verify USB was cleaned up
-        usb_transport.stop_stream.assert_awaited()
-        usb_transport.disconnect.assert_awaited()
+        usb_transport.release.assert_awaited()
 
         # Phase 5: Verify COHN was discovered, connected, and started
         cohn_transport.discover.assert_awaited()

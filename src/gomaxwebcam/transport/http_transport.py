@@ -15,7 +15,7 @@ import time
 from typing import Any, Optional
 
 from gomaxwebcam.transport.base import StreamInfo, Transport, TransportState
-from gomaxwebcam.transport.camera_http import describe_webcam_error
+from gomaxwebcam.transport.camera_http import CameraHttpClient, CameraHttpError, describe_webcam_error
 
 log = logging.getLogger("gomaxwebcam.transport.http")
 
@@ -178,6 +178,12 @@ class HttpTransport(Transport):
         )
 
         try:
+            if isinstance(self._gopro, CameraHttpClient):
+                # Right after another connection let go of it, the camera refuses
+                try:
+                    await self._gopro.wait_until_ready()
+                except CameraHttpError as e:
+                    log.debug("Starting anyway: %s", e)
             await self._leave_active_webcam_session()
             await self._read_supported_settings()
             resolution, fov = self._usable_settings()
@@ -373,14 +379,16 @@ class HttpTransport(Transport):
         if self._state == TransportState.STREAMING:
             await self.stop_stream()
 
-        self._stop_keepalive_task()
-
-        # Close the connection
         if self._gopro is not None:
             try:
                 await self._gopro.http_command.webcam_exit()
             except Exception as e:
                 log.debug("Leaving webcam mode failed: %r", e)
+        await self.release()
+
+    async def release(self) -> None:
+        self._stop_keepalive_task()
+        if self._gopro is not None:
             try:
                 await self._gopro.close()
             except Exception as e:
@@ -501,7 +509,9 @@ class HttpTransport(Transport):
 
         async def _keepalive_loop() -> None:
             while True:
-                await asyncio.sleep(self._keepalive_interval)
+                if await self._pause_or_unplugged():
+                    self._declare_lost("unplugged")
+                    break
                 if not self.is_connected:
                     break
 
@@ -547,6 +557,11 @@ class HttpTransport(Transport):
                     break
 
         self._keepalive_task = asyncio.ensure_future(_keepalive_loop())
+
+    async def _pause_or_unplugged(self) -> bool:
+        """Wait for the next ping. Returns True at once if the camera is unplugged."""
+        await asyncio.sleep(self._keepalive_interval)
+        return False
 
     def _declare_lost(self, reason: str) -> None:
         """Mark the camera as gone and tell the disconnect listeners."""

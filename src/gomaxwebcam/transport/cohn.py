@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from gomaxwebcam.discovery import is_usb_address
 from gomaxwebcam.transport.base import TransportState
 from gomaxwebcam.transport.camera_http import CameraHttpClient, CameraHttpError
 from gomaxwebcam.transport.http_transport import (  # noqa: F401  (re-exported)
@@ -193,6 +194,23 @@ class COHNTransport(HttpTransport):
             https=True,
         )
         await self._gopro.open()
+
+    async def answers(self) -> bool:
+        """True if the camera can be reached over Wi-Fi now. Leaves it as it is."""
+        if not self._ip_address or not self._password:
+            return False
+        host, _, port = self._ip_address.partition(":")
+        client = CameraHttpClient(
+            host, int(port) if port else COHN_HTTPS_PORT, username=self._username,
+            password=self._password, certificate=self._certificate, https=True,
+        )
+        try:
+            return (await client.request("/gopro/camera/info")).is_success
+        except Exception as e:
+            log.debug("Not reachable over Wi-Fi: %r", e)
+            return False
+        finally:
+            await client.close()
 
     async def _close_client(self) -> None:
         """Close a connection left over from an earlier attempt."""
@@ -397,7 +415,7 @@ async def find_gopro_on_network(timeout: float) -> str | None:
         def add_service(self, zc: Any, type_: str, name: str) -> None:
             info = zc.get_service_info(type_, name)
             for address in info.parsed_addresses() if info else ():
-                if "." in address:
+                if "." in address and not is_usb_address(address):
                     log.info("mDNS: found GoPro at %s (%s)", address, name)
                     loop.call_soon_threadsafe(_resolve, address)
                     return

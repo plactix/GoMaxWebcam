@@ -138,6 +138,11 @@ def compute_ip_from_serial(serial: str) -> Optional[str]:
     return f"172.2{x}.1{y}{z}.51"
 
 
+def is_usb_address(address: str) -> bool:
+    """True for the address a GoPro has on its USB network (172.2x.1yz.51)."""
+    return re.fullmatch(r"172\.2\d\.1\d\d\.51", address) is not None
+
+
 def camera_ip_from_network() -> Optional[str]:
     """Address of a GoPro whose USB network link is up, or None.
 

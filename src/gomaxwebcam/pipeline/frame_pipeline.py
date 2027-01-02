@@ -261,6 +261,7 @@ class FramePipeline:
 
         # Freeze detection: tracks whether the vcam sink is in freeze mode
         self._was_frozen = False
+        self._held = False  # A switch is under way; see freeze()
 
         # Visibility: when True the virtual camera outputs blank (black) frames
         # instead of the live GoPro feed. The GoPro decode continues normally
@@ -599,7 +600,7 @@ class FramePipeline:
                 self._live_frame = frame
 
             # Track freeze→unfreeze transitions
-            if self._was_frozen:
+            if self._was_frozen and not self._held:
                 self._was_frozen = False
                 self._set_state(PipelineState.STREAMING)
                 log.info("Pipeline: live frames resumed after freeze")
@@ -654,8 +655,11 @@ class FramePipeline:
 
     # -- Explicit freeze/unfreeze (called by orchestrator during failover) --
 
-    def freeze(self) -> None:
+    def freeze(self, hold: bool = False) -> None:
         """Explicitly enter freeze-frame mode.
+
+        With ``hold``, pictures that still come in over the old connection do
+        not end it; only unfreeze() lets the next picture do that.
 
         Called by the orchestrator when the TransportManager detects a
         disconnect and initiates failover.  This forces an immediate
@@ -665,6 +669,7 @@ class FramePipeline:
         Safe to call from any thread (state lock is used internally).
         No-op if already frozen or not running.
         """
+        self._held = hold
         if self._state not in (PipelineState.STREAMING, PipelineState.STARTING):
             return
 
@@ -692,6 +697,7 @@ class FramePipeline:
 
         Safe to call from any thread.  No-op if not frozen.
         """
+        self._held = False
         if self._state != PipelineState.FREEZE_FRAME:
             return
 

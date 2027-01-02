@@ -590,14 +590,14 @@ class TestFailbackStateTransitions:
 
         observed_states = []
 
-        # Capture state during force_failover by intercepting _try_start_transport
-        original_try = mgr._try_start_transport
+        # Capture state while the new stream is being started
+        original_start = mgr._start_video
 
-        async def _spy_try(name):
+        async def _spy_start(name, transport):
             observed_states.append(mgr._state)
-            return await original_try(name)
+            return await original_start(name, transport)
 
-        with patch.object(mgr, "_try_start_transport", side_effect=_spy_try):
+        with patch.object(mgr, "_start_video", side_effect=_spy_start):
             with patch.object(mgr, "_check_usb_presence", new_callable=AsyncMock,
                               return_value=FakeDeviceInfo()):
                 with patch("gomaxwebcam.transport_manager.USB_POLL_INITIAL_DELAY_S", 0.01):

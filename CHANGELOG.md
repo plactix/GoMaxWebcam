@@ -2,6 +2,13 @@
 
 ## 2.2.0 (not released yet)
 
+- **Moving between USB and Wi-Fi no longer interrupts the picture over and over.** The app connects the new way first and only
+  then lets go of the old one. A camera that is plugged in but does not answer over USB stays on Wi-Fi.
+- **Pull the cable and carry on over Wi-Fi.** While you use USB, the app checks that the camera is ready on Wi-Fi, and puts it
+  there over Bluetooth if it was set up before. The Overview page says when you can unplug.
+- **Webcam or Camera control.** A switch on the Overview page separates the two jobs, because a GoPro cannot record while it is a
+  webcam. Recording, modes, zoom and the Bluetooth remote are now together under Camera control.
+- The connection order in Settings is respected when a cable is plugged in.
 - **A new look with two views.** Basic shows the picture and what you need in a call, on one screen. Advanced adds recording,
   modes, zoom, connections and diagnostics. The app remembers which one you use.
 - **The live picture on the page moves more smoothly**, at 15 instead of 5 frames per second.

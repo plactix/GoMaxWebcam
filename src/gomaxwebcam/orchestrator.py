@@ -58,7 +58,7 @@ import logging
 import secrets
 import socket
 from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator, Coroutine, Optional
+from typing import Any, AsyncGenerator, Awaitable, Callable, Coroutine, Optional
 
 from fastapi import FastAPI
 
@@ -66,6 +66,7 @@ from gomaxwebcam.camera_manager import CameraManager
 from gomaxwebcam.dashboard.status_tracker import CameraStatusTracker
 from gomaxwebcam.events import EventBus, cohn_reprovision_event
 from gomaxwebcam.pipeline.frame_pipeline import FramePipeline, PipelineConfig
+from gomaxwebcam.standby import WifiStandby
 from gomaxwebcam.transport.base import Transport
 from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore, StoredCOHNCredentials
 from gomaxwebcam.transport_manager import TransportManager
@@ -116,6 +117,9 @@ class AppOrchestrator:
 
         self._connect_task: Optional[asyncio.Task] = None
         self._watchdog_task: Optional[asyncio.Task] = None
+        self._standby_task: Optional[asyncio.Task] = None
+        #: Puts a known camera on the Wi-Fi over Bluetooth (set by the dashboard)
+        self.join_wifi: Optional[Callable[[], Awaitable[bool]]] = None
         self._background: set[asyncio.Task] = set()
 
         #: Seconds without a frame before the picture counts as lost.
@@ -209,7 +213,7 @@ class AppOrchestrator:
         self._dashboard_port = port
 
         # Import here to avoid circular imports at module level
-        from gomaxwebcam.dashboard.app import create_app, release_bluetooth
+        from gomaxwebcam.dashboard.app import create_app, join_wifi, release_bluetooth
 
         # Build the lifespan that ties orchestrator lifecycle to FastAPI
         @asynccontextmanager
@@ -236,6 +240,7 @@ class AppOrchestrator:
 
         # Store orchestrator reference on app.state for middleware/endpoints
         app.state.orchestrator = self
+        self.join_wifi = lambda: join_wifi(app)
 
         self._app = app
         log.info(
@@ -293,6 +298,8 @@ class AppOrchestrator:
         # Step 5: Start TransportManager (attempts first transport connection)
         self._running = True
         self._watchdog_task = asyncio.create_task(self._watchdog_loop(), name="video-watchdog")
+        standby = WifiStandby(self._transport_manager, self.join_wifi)
+        self._standby_task = asyncio.create_task(standby.run(), name="wifi-standby")
         if not wait_for_camera:
             self._connect_task = asyncio.create_task(self._connect(), name="first-connect")
             return
@@ -344,11 +351,11 @@ class AppOrchestrator:
         except Exception:
             log.exception("Error waiting for the camera")
 
-        for task in (self._connect_task, self._watchdog_task, *self._background):
+        for task in (self._connect_task, self._watchdog_task, self._standby_task, *self._background):
             if task is not None and not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-        self._connect_task = self._watchdog_task = None
+        self._connect_task = self._watchdog_task = self._standby_task = None
 
         # Cancel eager COHN reconnect if still running
         if self._cohn_reconnect_task is not None and not self._cohn_reconnect_task.done():
@@ -718,7 +725,7 @@ class AppOrchestrator:
         """
         log.info("Transport freeze signalled — freezing pipeline")
         if self._pipeline is not None:
-            self._pipeline.freeze()
+            self._pipeline.freeze(hold=True)
 
     def _on_unfreeze(self) -> None:
         """Handle unfreeze notification from TransportManager.

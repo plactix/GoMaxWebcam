@@ -114,6 +114,7 @@ def create_app(
     app.state.auth_token = auth_token
     app.state.wizard = wizard_state
     app.state.bluetooth = None  # BluetoothRemote, once it is used
+    app.state.joining_wifi = asyncio.Lock()  # Held while Bluetooth puts a camera on the Wi-Fi
 
     # -- Auth dependency --
 
@@ -532,7 +533,8 @@ def create_app(
         if not success:
             content["error"] = (
                 "Could not connect over Wi\u2011Fi. Is the camera set up for it and switched on?"
-                if normalized == "COHN" else "No GoPro found on USB."
+                if normalized == "COHN" else
+                "The camera does not answer over USB. Unplug the cable, wait a few seconds and plug it in again."
             )
         return JSONResponse(content=content)
 
@@ -750,7 +752,10 @@ def create_app(
 
         async def connect() -> None:
             try:
-                await tm.reconnect()
+                if tm.active_transport is not None:
+                    await tm.force_failover("USB")  # Keeps the current picture until USB works
+                else:
+                    await tm.reconnect()
             except Exception as e:
                 log.error("Connecting after the USB refresh failed: %s", e, exc_info=True)
 
@@ -1020,16 +1025,11 @@ def create_app(
     async def ble_auto_connect(request: Request, _auth: None = Depends(verify_token)) -> JSONResponse:
         """Wake a camera that was set up before, put it back on the Wi-Fi, and use it."""
         from gomaxwebcam.ble.gatt_client import BluetoothError
-        from gomaxwebcam.ble.remote import connect_to, find_camera
 
         try:
-            await release_bluetooth(request.app)
-            camera = await find_camera()
-            client = await connect_to(camera.address)
-            try:
-                ip, info = await _connect_known_camera(request, client, camera.serial_suffix or "GoPro")
-            finally:
-                await client.disconnect()
+            async with request.app.state.joining_wifi:
+                await release_bluetooth(request.app)
+                camera, ip, info = await _bluetooth_to_wifi(request.app)
         except BluetoothError as e:
             return JSONResponse(content={"ok": False, "error": str(e)})
         except Exception as e:
@@ -1049,7 +1049,7 @@ def create_app(
         if not ip or not password:
             return JSONResponse(status_code=400, content={"error": "ip and password required"})
         from gomaxwebcam.transport.cohn_persistence import StoredCOHNCredentials
-        error, info = await _verify_and_use(request, StoredCOHNCredentials(
+        error, info = await _verify_and_use(request.app, StoredCOHNCredentials(
             ip_address=ip, username=user, password=password,
             certificate=body.get("certificate") or NO_CERTIFICATE,
             camera_serial=str(body.get("serial") or "") or "GoPro",
@@ -1240,7 +1240,52 @@ async def _remote_call(request: Request, action: Callable[[Any], Awaitable[Any]]
     })
 
 
-async def _connect_known_camera(request: Request, client, serial: str) -> tuple[str, dict]:
+async def _bluetooth_to_wifi(app: FastAPI, known: Optional[set[str]] = None) -> tuple[Any, str, dict]:
+    """Find a camera over Bluetooth and use it over Wi-Fi. Raises BluetoothError.
+
+    With ``known`` (serial number endings) any other camera is left alone, and
+    nothing new is created on the camera.
+    """
+    from gomaxwebcam.ble.gatt_client import BluetoothError
+    from gomaxwebcam.ble.remote import connect_to, find_camera
+
+    camera = await find_camera()
+    if known is not None and camera.serial_suffix not in known:
+        raise BluetoothError("The camera found over Bluetooth was not set up before.")
+    client = await connect_to(camera.address)
+    try:
+        ip, info = await _connect_known_camera(
+            app, client, camera.serial_suffix or "GoPro", may_renew=known is None)
+    finally:
+        await client.disconnect()
+    return camera, ip, info
+
+
+async def join_wifi(app: FastAPI) -> bool:
+    """Put the known camera back on the Wi-Fi without being asked; True if it then answers."""
+    from gomaxwebcam.ble.gatt_client import BluetoothError
+    from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore
+
+    remote = app.state.bluetooth
+    if app.state.joining_wifi.locked() or (remote is not None and remote.connected):
+        return False  # Bluetooth is in use
+    known = {c.camera_serial[-4:] for c in CohnCredentialStore().list_cameras() if c.camera_serial != "GoPro"}
+    if not known:
+        return False
+    async with app.state.joining_wifi:
+        try:
+            await _bluetooth_to_wifi(app, known)
+            return True
+        except BluetoothError as e:
+            log.info("Could not get Wi-Fi ready over Bluetooth: %s", e)
+        except Exception as e:
+            log.warning("Getting Wi-Fi ready over Bluetooth failed: %r", e)
+    return False
+
+
+async def _connect_known_camera(
+    app: FastAPI, client, serial: str, may_renew: bool = True,
+) -> tuple[str, dict]:
     """Return the address and info of a camera set up before. Raises BluetoothError."""
     from gomaxwebcam.ble.cohn import COHNProvisioner
     from gomaxwebcam.ble.gatt_client import BluetoothError
@@ -1248,7 +1293,7 @@ async def _connect_known_camera(request: Request, client, serial: str) -> tuple[
     from gomaxwebcam.transport.cohn_persistence import CohnCredentialStore, StoredCOHNCredentials
 
     async def use(creds, ip: str) -> tuple[str, dict]:
-        return await _verify_and_use(request, StoredCOHNCredentials(
+        return await _verify_and_use(app, StoredCOHNCredentials(
             ip_address=ip, username=creds.username, password=creds.password,
             certificate=creds.certificate or NO_CERTIFICATE, camera_serial=serial,
         ))
@@ -1275,7 +1320,7 @@ async def _connect_known_camera(request: Request, client, serial: str) -> tuple[
             if not error:
                 break
             await asyncio.sleep(1.0)
-    if error:
+    if error and may_renew:
         # New access makes the camera tell its address
         log.info("Asking the camera for new access: %s", error)
         creds = await camera.get_credentials(create=True, renew=True)
@@ -1286,7 +1331,7 @@ async def _connect_known_camera(request: Request, client, serial: str) -> tuple[
     return ip, info
 
 
-async def _verify_and_use(request: Request, creds) -> tuple[str, dict]:
+async def _verify_and_use(app: FastAPI, creds) -> tuple[str, dict]:
     """Check Wi-Fi credentials against the camera, then save and use them.
 
     Returns (error message or "", camera info).
@@ -1314,7 +1359,7 @@ async def _verify_and_use(request: Request, creds) -> tuple[str, dict]:
     if creds.camera_serial == "GoPro" and info.get("serial_number"):
         creds.camera_serial = str(info["serial_number"])[-4:]
     CohnCredentialStore().store_credentials(creds)
-    orch = getattr(request.app.state, "orchestrator", None)
+    orch = getattr(app.state, "orchestrator", None)
     if orch is not None:
         orch.use_cohn_credentials(creds)
     return "", info

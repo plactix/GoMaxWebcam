@@ -71,6 +71,8 @@ class CameraStatus:
     searching: bool = False              # Not connected, retrying by itself
     camera_present: Optional[bool] = None  # GoPro on USB (None = unknown)
     off: bool = False                    # The user turned the webcam off
+    switching: bool = False              # Another connection is taking over
+    connection_note: str = ""            # About the other connection, while live
     paused: bool = False
     hidden: bool = False
     has_video: bool = True               # The stream has delivered a frame
@@ -114,7 +116,10 @@ class CameraStatus:
             no_video=self.no_video,
             output_available=self.output_available,
             output_device=self.output_device,
+            switching=self.switching,
         ))
+        if self.connection_note and data["ui_state"] == "streaming":
+            data["state_hint"] = f"{data['state_hint']} {self.connection_note}".strip()
         data["camera_model_display"] = friendly_camera_model(self.camera_model)
         return data
 
@@ -134,6 +139,21 @@ def _names(codes: dict[str, int], transport: Any, attribute: str) -> tuple[str, 
     if not isinstance(supported, list):
         return ()
     return tuple(name for name, code in codes.items() if code in supported)
+
+
+def _connection_note(manager: Any) -> str:
+    """What to say about the connection that is not in use."""
+    if manager.active_transport_name == "USB":
+        return {
+            "ready": "Wi\u2011Fi is ready too, so you can unplug the cable.",
+            "preparing": "Getting Wi\u2011Fi ready, so that you can unplug the cable.",
+        }.get(getattr(manager, "wifi_standby", ""), "")
+    if getattr(manager, "usb_silent", False) is True:
+        return (
+            "The USB cable is plugged in, but the camera does not answer over it, so Wi\u2011Fi stays in use. "
+            "Unplug the cable, wait a few seconds and plug it in again."
+        )
+    return ""
 
 
 class CameraStatusTracker:
@@ -299,7 +319,8 @@ class CameraStatusTracker:
         keepalives_failed = 0
         last_error = ""
 
-        searching = off = False
+        searching = off = switching = False
+        connection_note = ""
         camera_present = None
         resolutions: tuple[str, ...] = ()
         fovs: tuple[str, ...] = ()
@@ -311,8 +332,11 @@ class CameraStatusTracker:
             active = self._manager.active_transport
             if active is not None:
                 self._transport = active
+                switching = manager_state == "FAILING_OVER"
+                connection_note = _connection_note(self._manager)
             else:
                 self._transport = None
+                switching = getattr(self._manager, "wifi_standby", "") == "preparing"
                 usb = self._manager.registered_transports.get("USB")
                 if usb is not None:
                     if camera_present is None and getattr(usb, "camera_ip", None):
@@ -419,6 +443,8 @@ class CameraStatusTracker:
             pipeline_health=pipeline_health,
             searching=searching,
             off=off,
+            switching=switching,
+            connection_note=connection_note,
             camera_present=camera_present,
             paused=paused,
             hidden=hidden,

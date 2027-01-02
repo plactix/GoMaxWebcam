@@ -215,7 +215,9 @@ class CameraHttpClient:
         if self._client is None:
             # trust_env=False: a system proxy must never see camera traffic.
             self._client = httpx.AsyncClient(
-                base_url=self.base_url, auth=self.auth, verify=self.verify, trust_env=False,
+                base_url=self.base_url, auth=self.auth, trust_env=False,
+                # Without HTTPS, loading the certificates only costs time
+                verify=self.verify if self.base_url.startswith("https") else False,
             )
         limits = httpx.Timeout(timeout, connect=CONNECT_TIMEOUT_S)
         try:
@@ -249,7 +251,7 @@ class CameraHttpClient:
                 # Older firmware has no info endpoint; the version one always exists.
                 (await self.request("/gopro/version")).raise_for_status()
 
-            await self._wait_until_ready()
+            await self.wait_until_ready()
         except CameraHttpError:
             raise
         except httpx.HTTPError as exc:
@@ -271,7 +273,7 @@ class CameraHttpClient:
             return ""
         return LENS_NAMES.get(value, f"unknown lens {value}")
 
-    async def _wait_until_ready(self) -> None:
+    async def wait_until_ready(self) -> None:
         """Give a camera that is still starting up a few seconds to settle."""
         deadline = asyncio.get_running_loop().time() + READY_TIMEOUT_S
         while True:

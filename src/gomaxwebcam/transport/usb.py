@@ -51,6 +51,8 @@ GOPRO_VENDOR_ID = 0x2672
 
 GOPRO_HTTP_PORT = 8080
 
+UNPLUG_CHECK_INTERVAL_S = 0.5
+
 NOT_FOUND_MESSAGE = "No GoPro found on USB."
 WRONG_USB_MODE_MESSAGE = (
     "Your GoPro is plugged in but is not in webcam mode. On the camera, open "
@@ -191,9 +193,20 @@ class USBTransport(HttpTransport):
         self._set_state(TransportState.ERROR)
         return False
 
-    async def disconnect(self) -> None:
-        await super().disconnect()
+    async def release(self) -> None:
+        await super().release()
         self._camera_ip = None
+
+    async def _pause_or_unplugged(self) -> bool:
+        # Asking Windows takes a millisecond; other systems cannot be asked
+        remaining = self._keepalive_interval
+        while remaining > 0:
+            pause = min(remaining, UNPLUG_CHECK_INTERVAL_S)
+            await asyncio.sleep(pause)
+            remaining -= pause
+            if self._device_info is not None and await self._camera_is_gone():
+                return True
+        return False
 
     async def _camera_is_gone(self) -> bool:
         """An unplugged camera leaves the USB bus at once; no need to wait for pings."""

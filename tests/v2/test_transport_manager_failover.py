@@ -265,7 +265,7 @@ class TestFailover:
     async def test_disconnect_cleans_up_failed_transport(
         self, manager, usb_transport,
     ):
-        """Failover calls disconnect on the failed transport."""
+        """Failover closes the failed transport without waiting for a camera that is gone."""
         await manager.start()
 
         usb_transport.is_streaming = True
@@ -275,8 +275,8 @@ class TestFailover:
         await asyncio.sleep(0.1)
 
         # USB transport should have been cleaned up
-        usb_transport.stop_stream.assert_awaited()
-        usb_transport.disconnect.assert_awaited()
+        usb_transport.release.assert_awaited()
+        usb_transport.stop_stream.assert_not_awaited()
 
         await manager.stop()
 

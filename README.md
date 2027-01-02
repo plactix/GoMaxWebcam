@@ -14,9 +14,10 @@ Plug the camera in, start the app, and choose **GoMaxWebcam** as the camera in y
 Free and open source. No account and no telemetry; the video never leaves your PC.
 
 - **Reconnects by itself.** If the cable or camera drops out, other apps keep seeing the last picture until the video is back.
+  With Wi-Fi set up, you can pull the USB cable and the picture goes on over Wi-Fi.
 - **Pause, hide or turn off** the picture while the call goes on.
 - **The sizes and fields of view your camera offers**, read from the camera. On a HERO13 that is 1080p and 720p.
-- **Camera controls under the live picture**, and keyboard shortcuts you can change.
+- **Webcam or camera control**: one switch to change from the webcam to recording and taking photos, and keyboard shortcuts you can change.
 - **Photos and videos on the camera** can be viewed and downloaded over USB or home Wi-Fi.
 - **Battery level, recording, presets and files** of the camera in the dashboard.
 
@@ -68,7 +69,7 @@ Experimental, see above. Everything is on the page **Wi-Fi and Bluetooth**, and 
 - **Video over your home Wi-Fi** (HERO12 and HERO13): open the setup wizard, choose the camera, and enter the name and
   password of the Wi-Fi this PC is on. It is needed once. Afterwards the app connects by itself
   while the camera is on your Wi-Fi; if it slept or was off, press **Connect with Bluetooth**.
-- **Bluetooth remote**: record, take photos, mark highlights, change the mode, see the battery, sleep and wake. Bluetooth
+- **Bluetooth remote** (Overview page, under **Camera control**): record, take photos, mark highlights, change the mode, see the battery, sleep and wake. Bluetooth
   is too slow for video, and a camera cannot record while it is a webcam.
 
 ![The Wi-Fi and Bluetooth page with the remote connected](docs/screenshots/wireless.png)
